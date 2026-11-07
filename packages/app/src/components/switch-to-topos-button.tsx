@@ -1,11 +1,12 @@
 import { Pressable, Text } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { getDictation139Bridge, switchDictation139App } from "@/utils/dictation139-bridge";
+import { canSwitchToTopos, switchDictation139App } from "@/utils/dictation139-bridge";
 
-// 139番アプリ内(JS橋あり)だけ「T」を出し、個人版Toposの画面へ切り替える。
+// 139番アプリ内(JS橋あり)とPCブラウザに「T」を出し、家族版Toposへ切り替える
+// (アプリ内は画面切替、PCブラウザは別ウインドウ)。
 // 置き場所はサイドバーの「新しいワークスペース」行の右端(`SidebarNewWorkspaceRow`)。
 export function SwitchToToposButton() {
-  if (!getDictation139Bridge()) return null;
+  if (!canSwitchToTopos()) return null;
   return (
     <Pressable
       style={styles.switchAppButton}

@@ -14,9 +14,29 @@ export function getDictation139Bridge(): Dictation139Bridge | null {
   return webkit?.messageHandlers?.dictation139 ?? null;
 }
 
-/** 139番アプリ内でPaseo⇄Toposの画面を切り替える(アプリ内でのみ有効。ブラウザでは何も起きない)。 */
+/** 家族版Topos(tailnet内HTTPS :8443)のアプリ本体。139アプリのT(PaseoWebView.swift)と同じ開き先。 */
+export const TOPOS_APP_URL = "https://usermac-studio-server.tail84c277.ts.net:8443/m.html";
+const TOPOS_WINDOW_NAME = "topos-family";
+const TOPOS_WINDOW_FEATURES = "popup=yes,width=480,height=900";
+
+/** Tを出せるか。139アプリ内(JS橋あり)か、window.openが使えるPCブラウザ。 */
+export function canSwitchToTopos(): boolean {
+  if (getDictation139Bridge()) return true;
+  return typeof window !== "undefined" && typeof window.open === "function";
+}
+
+/**
+ * Toposへ切り替える。139アプリ内ではJS橋でアプリ側が画面を切り替え、
+ * PCブラウザでは別ウインドウで開く(同じ名前で開くので2回目以降は同じウインドウを前へ出す)。
+ */
 export function switchDictation139App(): void {
-  getDictation139Bridge()?.postMessage({ action: "switchApp" });
+  if (getDictation139Bridge()) {
+    getDictation139Bridge()?.postMessage({ action: "switchApp" });
+    return;
+  }
+  if (typeof window === "undefined" || typeof window.open !== "function") return;
+  const opened = window.open(TOPOS_APP_URL, TOPOS_WINDOW_NAME, TOPOS_WINDOW_FEATURES);
+  opened?.focus();
 }
 
 /** 録音画面を開かず、その場で録音の開始/停止を切り替える。 */
