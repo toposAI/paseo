@@ -14,6 +14,7 @@
  * 見ているカードの切り替え・件数は `useUfcFlow` / `shared/ufc-flow.ts`。
  */
 import { useCallback, useMemo, useRef, useState } from "react";
+import type { ComponentProps } from "react";
 import { Modal, Pressable, Text, View } from "react-native";
 import type { ConfirmBoxItem } from "../shared/contract.js";
 import { shotLabel, UFC_OK_ID } from "../shared/ui-final-check.js";
@@ -26,12 +27,12 @@ import { CardShot, CardTitle } from "./CardShot.js";
 import { captionToShow } from "../shared/card-title.js";
 import { useItemImageSources } from "./use-item-images.js";
 import { ZoomableImage } from "./ZoomableImage.js";
+import { clampShot, ShotCarousel, ShotNav, useShotSwipe } from "./ShotCarousel.js";
 
 type Styles = Record<string, object>;
 
 const FIX_PREFIX = "【直してほしい】";
-/** カード内の画像。1画像=1カードなので、カード幅いっぱいに大きく出す(タップで拡大)。 */
-const shotRow = { gap: 10 };
+/** カード内の画像。1枚ずつカード幅いっぱいに大きく出し、横スワイプ/矢印で切り替える(タップで拡大)。 */
 const shotItem = { gap: 4 };
 const row = { flexDirection: "row" as const, gap: 8, alignItems: "flex-end" as const };
 const rowWrap = { ...row, flexWrap: "wrap" as const, alignItems: "center" as const };
@@ -192,6 +193,39 @@ function PendingFoot({
   );
 }
 
+const viewerNav = { paddingHorizontal: 12 };
+
+/** カード内の現在の1枚(キャプション付き)。画像が無ければ何も出さない。 */
+function CardShots({
+  item,
+  sources,
+  shown,
+  onMove,
+  active,
+  onZoom,
+  mutedStyle,
+}: {
+  item: ConfirmBoxItem;
+  sources: ReturnType<typeof useItemImageSources>;
+  shown: number;
+  onMove: (delta: -1 | 1) => void;
+  active: boolean;
+  onZoom: ComponentProps<typeof CardShot>["onZoom"];
+  mutedStyle: ComponentProps<typeof Text>["style"];
+}) {
+  const source = sources[shown];
+  if (!source) return null;
+  const caption = shotCaption(item, shown);
+  return (
+    <ShotCarousel index={shown} total={sources.length} onMove={onMove} active={active}>
+      <View key={source.key} style={shotItem}>
+        <CardShot source={source} index={shown} label={caption} onZoom={onZoom} />
+        {captionToShow(caption, item.subject) ? <Text style={mutedStyle}>{caption}</Text> : null}
+      </View>
+    </ShotCarousel>
+  );
+}
+
 /** 画像ビューア: 大きく見て、この画像へのコメントを溜める(入力欄は他と同じ部品)。 */
 function ImageViewer({
   source,
@@ -200,7 +234,13 @@ function ImageViewer({
   send,
   disabledReason,
   onClose,
+  index,
+  total,
+  onMove,
 }: {
+  index: number;
+  total: number;
+  onMove: (delta: -1 | 1) => void;
   source: { uri: string } | null;
   label: string;
   colors: PaneColors;
@@ -219,6 +259,7 @@ function ImageViewer({
     }),
     [],
   );
+  const handlers = useShotSwipe(onMove, source != null);
   return (
     <Modal visible={source != null} transparent animationType="fade" onRequestClose={onClose}>
       <View style={st.wrap}>
@@ -228,11 +269,15 @@ function ImageViewer({
             <Text style={st.close}>✕</Text>
           </Pressable>
         </View>
-        <View style={st.body}>
+        <View style={viewerNav}>
+          <ShotNav index={index} total={total} onMove={onMove} light />
+        </View>
+        <View style={st.body} {...handlers}>
           {source ? <ZoomableImage uri={source.uri} label={label} /> : null}
         </View>
         {/* コメント欄は共通部品(どの画像ビューアでも必ず出す)。溜めるだけでカードは閉じない(2026-11-08)。 */}
         <ImageCommentDock
+          key={index}
           label={label}
           colors={colors}
           send={send}
@@ -243,6 +288,18 @@ function ImageViewer({
       </View>
     </Modal>
   );
+}
+
+function OrphanNote({
+  show,
+  style,
+}: {
+  show: boolean;
+  style: ComponentProps<typeof Text>["style"];
+}) {
+  return show ? (
+    <Text style={style}>投函元のスレが無いので、返事は総司令塔から届きます</Text>
+  ) : null;
 }
 
 const STATUS_TEXT = {
@@ -313,6 +370,8 @@ export function UiFinalCheckCard({
   onSkip: () => void;
 }) {
   const [zoom, setZoom] = useState<number | null>(null);
+  // カードに出している1枚(0始まり)。拡大を閉じたときは拡大で見ていた画像へ合わせる。
+  const [shotIdx, setShotIdx] = useState(0);
   const [sending, setSending] = useState(false);
   const [focusN, setFocusN] = useState(0);
   const okRef = useRef(false);
@@ -390,7 +449,21 @@ export function UiFinalCheckCard({
     onSeen(item.id);
     setFocusN((n) => n + 1);
   }, [onSeen, item.id]);
-  const closeZoom = useCallback(() => setZoom(null), []);
+  const closeZoom = useCallback(() => {
+    setZoom((z) => {
+      if (z !== null) setShotIdx(z);
+      return null;
+    });
+  }, []);
+  const moveShot = useCallback(
+    (d: -1 | 1) => setShotIdx((i) => clampShot(i, d, sources.length)),
+    [sources.length],
+  );
+  const moveZoom = useCallback(
+    (d: -1 | 1) => setZoom((z) => (z === null ? z : clampShot(z, d, sources.length))),
+    [sources.length],
+  );
+  const shown = Math.min(shotIdx, Math.max(0, sources.length - 1));
   const done = useCallback(async () => {
     // 送れなかったら閉じない(溜めた内容は残して、もう一度「完了」で送り直せる)。
     if (!(await flushPending())) return;
@@ -509,21 +582,15 @@ export function UiFinalCheckCard({
               </View>
               <CardTitle subject={item.subject} style={styles.subject} />
             </Pressable>
-            <View style={shotRow}>
-              {sources.map((source, i) => (
-                <View key={source.key} style={shotItem}>
-                  <CardShot
-                    source={source}
-                    index={i}
-                    label={shotCaption(item, i)}
-                    onZoom={setZoom}
-                  />
-                  {captionToShow(shotCaption(item, i), item.subject) ? (
-                    <Text style={styles.muted}>{shotCaption(item, i)}</Text>
-                  ) : null}
-                </View>
-              ))}
-            </View>
+            <CardShots
+              item={item}
+              sources={sources}
+              shown={shown}
+              onMove={moveShot}
+              active={isCurrent && zoom === null}
+              onZoom={setZoom}
+              mutedStyle={styles.muted}
+            />
             {fixes.length > 0 ? (
               <View style={bullets}>
                 <Text style={styles.muted}>直した点</Text>
@@ -581,11 +648,7 @@ export function UiFinalCheckCard({
                 />
                 {/* 投函元のスレがもう無いカードでも「返事待ち」は消さない(返事は総司令塔へ振り替わる)。
                     そのことが分かるよう、印の意味だけ1行で添える。 */}
-                {status === "waiting" && agentId === null ? (
-                  <Text style={styles.muted}>
-                    投函元のスレが無いので、返事は総司令塔から届きます
-                  </Text>
-                ) : null}
+                <OrphanNote show={status === "waiting" && agentId === null} style={styles.muted} />
               </>
             )}
           </>
@@ -601,6 +664,9 @@ export function UiFinalCheckCard({
           send={commentSend(approved, flushing, sendImageComment)}
           disabledReason={flushing ? "まとめて送信中です(終わると足せます)" : null}
           onClose={closeZoom}
+          index={zoom ?? 0}
+          total={sources.length}
+          onMove={moveZoom}
         />
       )}
     </View>
