@@ -53,6 +53,16 @@ import {
 } from "./shared/contract.js";
 import { appendAck } from "./server/ack.js";
 import {
+  imageCommentsClearRpc,
+  imageCommentsGetRpc,
+  imageCommentsSetRpc,
+} from "./shared/image-comments.js";
+import {
+  clearSentImageComments,
+  listImageComments,
+  setImageComment,
+} from "./server/image-comments.js";
+import {
   readPositionEnableRpc,
   readPositionGetRpc,
   readPositionSetRpc,
@@ -1091,6 +1101,35 @@ export default function contribute(server: PluginServerContext) {
       return sayToLedger(resolveConfirmBoxDir(), input.text);
     } catch (error) {
       return { ok: false, message: sendErrorNotice(error) };
+    }
+  });
+
+  // 画像ごとのコメントの保存(端末をまたいで同じものが見える。送信は「完了」でクライアントがまとめて行う)。
+  server.handle(imageCommentsGetRpc, async (input) => {
+    try {
+      return { ok: true, comments: listImageComments(resolveConfirmBoxDir(), input.itemId) };
+    } catch (error) {
+      return {
+        ok: false,
+        message: `コメントを読めません: ${(error as Error).message}`,
+        comments: [],
+      };
+    }
+  });
+  server.handle(imageCommentsSetRpc, async (input) => {
+    try {
+      const dir = resolveConfirmBoxDir();
+      return { ok: true, comments: setImageComment(dir, input.itemId, input.index, input.text) };
+    } catch (error) {
+      return { ok: false, message: `保存できません: ${(error as Error).message}`, comments: [] };
+    }
+  });
+  server.handle(imageCommentsClearRpc, async (input) => {
+    try {
+      const dir = resolveConfirmBoxDir();
+      return { ok: true, comments: clearSentImageComments(dir, input.itemId, input.sent) };
+    } catch (error) {
+      return { ok: false, message: `保存を消せません: ${(error as Error).message}`, comments: [] };
     }
   });
 

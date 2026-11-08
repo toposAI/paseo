@@ -9,13 +9,18 @@
  * 押したときに全部まとめて飛ばせばよくない？」)。返事は求めない(送信側で「返事不要」を明記)。
  * `send` が false を返したら(=どこにも届かなかった)入力は残して理由を出す。
  */
-import { useCallback, useMemo, useRef, useState } from "react";
-import { Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Pressable, Text, View } from "react-native";
 import { imageCommentText } from "../shared/card-pane.js";
 import { PaneComposer } from "./PaneComposer.js";
 import { usePaneInputTools } from "./usePaneInputTools.js";
 
 const COMMENT_MAX = 2000;
+const savedRow = {
+  flexDirection: "row" as const,
+  alignItems: "center" as const,
+  justifyContent: "space-between" as const,
+};
 
 /** この部品が使う色だけ。UI確認カード(テーマ色)と一般カード(質問部品の色)の両方から渡せる。 */
 export interface ImageCommentColors {
@@ -29,6 +34,34 @@ export interface ImageCommentColors {
   surface2: string;
 }
 
+/**
+ * 「保存」モード(UI最終チェック。2026-11-09)。書いた文はその場で送らずサーバーへ保存し、開き直すと
+ * 保存した文が入っていて、書き直し・消しができる。`send` には印を付けない本文だけを渡す
+ * (印は「完了」の一括送信で付ける)。
+ */
+export interface SavedComment {
+  /** 保存済みの本文(無ければ null)。 */
+  text: string | null;
+  /** 保存を消す。消せたら true。 */
+  clear: () => Promise<boolean>;
+}
+
+function useSavedSync(
+  saved: SavedComment | undefined,
+  setText: (f: (c: string) => string) => void,
+) {
+  const savedText = saved?.text ?? "";
+  const prev = useRef(savedText);
+  // 別の端末で書き直された保存が届いたら、いま手で書き換えていない限り入力欄へ反映する。
+  useEffect(() => {
+    const before = prev.current;
+    prev.current = savedText;
+    setText((cur) => (cur === "" || cur === before ? savedText : cur));
+  }, [savedText, setText]);
+}
+
+const SAVED_NOTICE = "保存しました(完了でまとめて送ります)";
+
 export function ImageCommentDock({
   label,
   colors,
@@ -36,7 +69,9 @@ export function ImageCommentDock({
   disabledReason,
   testID,
   sentNotice,
+  saved,
 }: {
+  saved?: SavedComment;
   /** どの画像へのコメントか(画像名)。文の先頭に付けて投函元へ伝える。 */
   label: string;
   colors: ImageCommentColors;
@@ -48,7 +83,7 @@ export function ImageCommentDock({
   /** 受け取れたときの文言。溜める呼び出し側(UI最終チェックの「完了」で送る)は言い換える。 */
   sentNotice?: string;
 }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(saved?.text ?? "");
   const [notice, setNotice] = useState("");
   // 送れた知らせを警告色(赤系)で出さないための区別(2026-11-08 出口レビュー指摘5)。
   const [noticeOk, setNoticeOk] = useState(false);
@@ -57,25 +92,40 @@ export function ImageCommentDock({
   const busyRef = useRef(false);
   const appendDictated = useCallback((said: string) => setText((cur) => cur + said), []);
   const tools = usePaneInputTools(appendDictated);
+  useSavedSync(saved, setText);
   const submit = useCallback(async () => {
     const t = text.trim();
     if (!t || !send || busyRef.current) return;
     busyRef.current = true;
     let ok = false;
     try {
-      ok = await send(imageCommentText(label, t));
+      ok = await send(saved ? t : imageCommentText(label, t));
     } finally {
       busyRef.current = false;
     }
     if (!ok) {
       setNoticeOk(false);
-      setNotice("送れませんでした(投函元スレに届いていません)");
+      setNotice(saved ? "保存できませんでした" : "送れませんでした(投函元スレに届いていません)");
       return;
     }
     setText("");
     setNoticeOk(true);
-    setNotice(sentNotice ?? "コメントを送りました");
-  }, [text, send, label, sentNotice]);
+    setNotice(saved ? SAVED_NOTICE : (sentNotice ?? "コメントを送りました"));
+  }, [text, send, label, sentNotice, saved]);
+  const clearSaved = useCallback(async () => {
+    if (!saved || busyRef.current) return;
+    busyRef.current = true;
+    let ok = false;
+    try {
+      ok = await saved.clear();
+    } finally {
+      busyRef.current = false;
+    }
+    setNoticeOk(ok);
+    setNotice(ok ? "保存したコメントを消しました" : "消せませんでした");
+    if (ok) setText("");
+  }, [saved]);
+  const clearPress = useCallback(() => void clearSaved(), [clearSaved]);
   const submitPress = useCallback(() => void submit(), [submit]);
   // 入力欄の部品は surface1 を必須で取る。一般カードの色には無いので surface0 で埋める。
   const composerColors = useMemo(
@@ -90,13 +140,32 @@ export function ImageCommentDock({
         backgroundColor: colors.surface1 ?? colors.surface0 ?? "transparent",
         paddingBottom: 12,
       },
+      mark: { color: "#9fd6a8", fontSize: 12, padding: 8, paddingBottom: 0 },
+      clear: {
+        color: colors.foregroundMuted,
+        fontSize: 12,
+        padding: 8,
+        textDecorationLine: "underline" as const,
+      },
       notice: { color: "#ffb4a8", fontSize: 12, padding: 8 },
       noticeOk: { color: "#9fd6a8", fontSize: 12, padding: 8 },
     }),
-    [colors.surface0, colors.surface1],
+    [colors.surface0, colors.surface1, colors.foregroundMuted],
   );
   return (
     <View style={st.dock}>
+      {saved?.text ? (
+        <View style={savedRow}>
+          <Text style={st.mark}>✓ 保存済み(書き直して保存し直せます)</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="保存したコメントを消す"
+            onPress={clearPress}
+          >
+            <Text style={st.clear}>消す</Text>
+          </Pressable>
+        </View>
+      ) : null}
       {notice ? <Text style={noticeOk ? st.noticeOk : st.notice}>{notice}</Text> : null}
       {/* マイクが使えない環境で押したときの理由をここに出す(本体の composer にも案内が出る)。 */}
       {tools.toolNotice ? <Text style={st.notice}>{tools.toolNotice}</Text> : null}
@@ -106,7 +175,7 @@ export function ImageCommentDock({
         onChangeText={setText}
         tools={tools}
         disabledReason={send ? null : (disabledReason ?? "この画面では送れません")}
-        placeholder="この画像へのコメント"
+        placeholder={saved ? "この画像へのコメント(保存)" : "この画像へのコメント"}
         maxLength={COMMENT_MAX}
         sendable={text.trim().length > 0 && send !== null}
         onSend={submitPress}

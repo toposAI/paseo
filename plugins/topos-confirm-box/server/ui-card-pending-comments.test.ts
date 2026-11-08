@@ -60,38 +60,37 @@ test("完了も溜めた画像コメントを先に送り、成功してから�
   assert.match(card, /onPress=\{done\}/, "完了ボタンがこの処理を呼ぶ");
 });
 
-test("まとめ送信の成功時は送った分だけ消し、送信中に足したコメントを残す", () => {
+test("まとめ送信はサーバーの保存を取り直して送り、送れた分だけ消す", () => {
   const card = read("UiFinalCheckCard.tsx");
   const handler = block(card, "const flushPending = useCallback(", "const ok = useCallback");
-  // キーごと全消しすると、送信中に足した分まで消える(2巡目 中1)。
-  assert.doesNotMatch(handler, /clearPending\(/, "成功時に溜めを丸ごと消さない");
-  assert.match(
-    handler,
-    /const snapshot = \[\.\.\.pendingOf\(item\.id\)\];/,
-    "送る配列のスナップショットを取る",
-  );
-  assert.match(
-    handler,
-    /dropPending\(item\.id, snapshot\.length\)/,
-    "スナップショットの分だけを溜めから取り除く",
-  );
-  assert.match(
-    handler,
-    /setPendingN\(left\)|setPendingN\(pendingOf\(item\.id\)\.length\)/,
-    "件数表示を残数へ更新する",
-  );
+  assert.match(handler, /flushSavedComments\(refresh, clearSent,/, "取り直しと消す操作を渡す");
+  const fn = block(card, "async function flushSavedComments(", "/** 完了(OK)ボタン");
+  const fetchAt = fn.indexOf("fetchFresh()");
+  const sendAt = fn.indexOf("send(text)");
+  const clearAt = fn.indexOf("clearSent(fresh)");
+  assert.ok(fetchAt >= 0 && sendAt > fetchAt && clearAt > sendAt, "取得 → 送信 → 消す の順");
+  assert.match(fn, /fresh === null\) return false/, "取れなければ送らず失敗にする");
+  assert.match(fn, /text === null\) return true/, "保存が空なら送らず成功");
+  assert.doesNotMatch(card, /pendingByItem|prunePending|addPending/, "端末内の溜めを残さない");
 });
 
-test("一覧から消えたカードの溜めは掃除し、送信中の id は残す", () => {
+test("画像コメントの入力は送信ではなくサーバーへの保存で、保存済みを開き直せる", () => {
   const card = read("UiFinalCheckCard.tsx");
-  assert.match(
-    card,
-    /export function prunePending\(keepIds: readonly string\[\]\): void/,
-    "prunePending を公開する",
-  );
-  assert.match(card, /flushingItems\.has\(id\)/, "送信中の id は掃除しない");
+  const hook = block(card, "function useZoomComment(", "export function UiFinalCheckCard(");
+  assert.match(hook, /save\(at, text\)/, "拡大している画像の番号で保存する");
+  assert.match(card, /saved=\{zoomSaved\}/, "ビューアへ保存済みの本文を渡す");
+  assert.match(hook, /clear: \(\) => save\(at, ""\)/, "消すのは空で保存");
+  assert.match(card, /void refresh\(\)/, "拡大を開くたびサーバーの値を取り直す");
+  assert.match(card, /commentProgress\(count, total\)/, "カードに進み具合を出す");
   const view = read("ConfirmBoxView.tsx");
-  assert.match(view, /prunePending\(/, "一覧を取ったら溜めを掃除する");
+  assert.doesNotMatch(view, /prunePending/, "端末内の溜めの掃除は不要");
+  const dock = read("ImageCommentDock.tsx");
+  assert.match(
+    dock,
+    /saved \? t : imageCommentText\(label, t\)/,
+    "保存は印なしの本文、印は一括送信で付く",
+  );
+  assert.match(dock, /✓ 保存済み/, "保存済みの印を出す");
 });
 
 test("送れないときだけ「コメントを送らずに完了」の逃げ道を出し、押すと onDone で閉じる", () => {
@@ -107,26 +106,6 @@ test("送れないときだけ「コメントを送らずに完了」の逃げ�
     "逃げ道のボタンが捨てて閉じる処理を呼ぶ",
   );
   const handler = block(card, "const discardAndDone = useCallback(", "const header = useCallback");
-  assert.match(handler, /clearPending\(item\.id\)/, "押したら溜めを消す");
+  assert.match(handler, /clearSent\(comments\.saved\)/, "押したら保存を消す");
   assert.match(handler, /onDone\(item\)/, "押したらカードを閉じる");
-});
-
-test("溜めた画像コメントはコンポーネントの外の Map に置き、マウント時に読み戻す", () => {
-  const card = read("UiFinalCheckCard.tsx");
-  const mapAt = card.indexOf("const pendingByItem = new Map");
-  const componentAt = card.indexOf("export function UiFinalCheckCard(");
-  assert.ok(mapAt >= 0, "モジュールスコープの Map が無い(アンマウントで溜めが消える)");
-  assert.ok(componentAt > mapAt, "Map はコンポーネントの外に置く");
-  assert.match(
-    card,
-    /^const pendingByItem = new Map<string, string\[\]>\(\);$/m,
-    "キーは item.id の string[]",
-  );
-  assert.match(
-    card,
-    /useState\(\(\) => pendingOf\(item\.id\)\.length\)/,
-    "マウント時に件数を読み戻す(カードを離れて戻ると『コメント{n}件をまとめて送ります』が出る)",
-  );
-  // カードの中に閉じた溜め(アンマウントで消える)を残さない。
-  assert.doesNotMatch(card, /pendingRef/, "コンポーネント内の溜めを残さない");
 });

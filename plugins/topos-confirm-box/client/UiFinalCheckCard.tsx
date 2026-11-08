@@ -6,14 +6,15 @@
  *   送ると投函元へ届き、そのカードは「返事待ち」で残して次の未回答カードへ進む(画像への直接コメントは
  *   返事を求めないので進めず、そのカードのまま留まる。2026-11-08)。
  * - 画像を開くと、画像ごとにコメントを付けられる(送る文の先頭に画像名の印を付ける)。コメントはその場では
- *   送らず、カード側に溜めて「完了」で1通にまとめて投函元へ送る(2026-11-08 ユーザー逐語「全ての画像に
- *   コメントして完了ボタンを押したときに全部まとめて飛ばせばよくない？」)。送れたら完了にして閉じる。
- *   OK・次へでカードを離れるときも取りこぼさないよう、溜めがあれば先に同じ送信を1回行う。
- *   溜めはモジュール側の Map(キーは item.id)に置き、再描画・タブ切替でカードが消えても失わない。
+ *   送らず、**サーバーへ保存**する(2026-11-09 ユーザー指示「一つの画像にコメントを付けたら保存できるように。
+ *   保存したものは変更できるように。iPhoneを見てMacを見ると意見が変わるから」)。保存はどの端末からも同じに
+ *   見え、書き直し・消しができる。「完了」で、その時点の保存を1通にまとめて投函元へ送る(2026-11-08 ユーザー逐語
+ *   「全ての画像にコメントして完了ボタンを押したときに全部まとめて飛ばせばよくない？」)。送れたら保存を消して
+ *   閉じる(送れなければ残す)。OK・次へでカードを離れるときも取りこぼさないよう、保存があれば先に同じ送信を1回行う。
  * - 今見ていないカードは1行に畳む(返事待ち・未読の返事あり・未回答)。畳んでも入力欄は載せたまま保つ。
  * 見ているカードの切り替え・件数は `useUfcFlow` / `shared/ufc-flow.ts`。
  */
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps } from "react";
 import { Modal, Pressable, Text, View } from "react-native";
 import type { ConfirmBoxItem } from "../shared/contract.js";
@@ -28,6 +29,11 @@ import { captionToShow } from "../shared/card-title.js";
 import { useItemImageSources } from "./use-item-images.js";
 import { ZoomableImage } from "./ZoomableImage.js";
 import { clampShot, ShotCarousel, ShotNav, useShotSwipe } from "./ShotCarousel.js";
+import { batchCommentText, commentProgress } from "../shared/image-comments.js";
+import type { ImageComment } from "../shared/image-comments.js";
+import { useImageComments } from "./use-image-comments.js";
+import type { ImageComments } from "./use-image-comments.js";
+import type { SavedComment } from "./ImageCommentDock.js";
 
 type Styles = Record<string, object>;
 
@@ -59,72 +65,30 @@ function showsImages(currentId: string | null, item: { id: string; state: string
   return currentId === item.id || item.state === "approved";
 }
 
+/** 保存済みコメントを取りに行くのは、開いていて、まだOKしていないカードだけ。 */
+function loadsComments(currentId: string | null, item: { id: string; state: string }): boolean {
+  return showsImages(currentId, item) && item.state !== "approved";
+}
+
 /**
- * 溜めた画像コメントを1通にまとめて送る(空なら送るものが無いので成功扱い)。
- * 送れなければ false を返し、呼び出し側は溜めた内容を残して閉じない。
+ * サーバーに保存されたコメントを、その時点の値で1通にまとめて送る(空なら送るものが無いので成功扱い)。
+ * 取れない・送れないときは false を返し、保存は消さずに残す(呼び出し側は閉じない)。送れたら送った分だけ消す。
+ * 保存を正にするため、画面の写しではなく取り直した値を使う(別端末で書き直した分も入る)。
  */
-async function flushImageComments(
-  pending: string[],
+async function flushSavedComments(
+  fetchFresh: () => Promise<ImageComment[] | null>,
+  clearSent: (sent: readonly ImageComment[]) => Promise<boolean>,
   send: ((text: string) => Promise<boolean>) | null,
+  labelOf: (index: number) => string,
 ): Promise<boolean> {
-  if (pending.length === 0) return true;
-  if (!send) return false;
-  return send(pending.join("\n\n"));
-}
-
-/**
- * 画像ごとのコメントの溜め。カードのコンポーネントの外(モジュール)に置く。
- * タブ切替・絞り込み・OK 後の再描画でカードが消えても溜めたコメントを失わないため(2026-11-08)。
- * キーは item.id なので、別のカードの溜めと混ざらない。永続化はしない(アプリ再起動で消えてよい)。
- */
-const pendingByItem = new Map<string, string[]>();
-
-/**
- * いままとめ送信中のカード。溜めの掃除(`prunePending`)から外すために持つ。
- * 送信中に掃除すると、送信結果の反映先(件数)が消えるため(2026-11-08 出口レビュー2巡目 低1)。
- */
-const flushingItems = new Set<string>();
-
-/** そのカードに溜まっている画像コメント(無ければ空配列)。 */
-function pendingOf(id: string): string[] {
-  return pendingByItem.get(id) ?? [];
-}
-
-/** 画像コメントを1件溜める。 */
-function addPending(id: string, text: string): void {
-  pendingByItem.set(id, [...pendingOf(id), text]);
-}
-
-/** 送れた(または捨てると決めた)カードの溜めを消す。 */
-function clearPending(id: string): void {
-  pendingByItem.delete(id);
-}
-
-/**
- * 送った分(先頭から count 件)だけを溜めから取り除き、残りを残す。
- * まとめ送信中に足されたコメントを黙って消さないため(2026-11-08 出口レビュー2巡目 中1)。残り件数を返す。
- */
-function dropPending(id: string, count: number): number {
-  const left = pendingOf(id).slice(count);
-  if (left.length === 0) {
-    clearPending(id);
-    return 0;
-  }
-  pendingByItem.set(id, left);
-  return left.length;
-}
-
-/**
- * 一覧に居ないカードの溜めを捨てる(カードが片付いて二度と戻らないのに溜めだけ残るのを防ぐ)。
- * 送信中の id は落とさない(送信結果の反映先が消えないように)。一覧を取り直すたびに呼ぶ。
- */
-export function prunePending(keepIds: readonly string[]): void {
-  const keep = new Set(keepIds);
-  // Map の反復中に delete してよい(消した項目は以降に現れない)。
-  for (const id of pendingByItem.keys()) {
-    if (keep.has(id) || flushingItems.has(id)) continue;
-    pendingByItem.delete(id);
-  }
+  const fresh = await fetchFresh();
+  if (fresh === null) return false;
+  const text = batchCommentText(fresh, labelOf);
+  if (text === null) return true;
+  if (!send || !(await send(text))) return false;
+  // 送れた。消し損ねても送信は済んでいる(次に開いたとき残って見えるだけ)ので成功として進める。
+  await clearSent(fresh);
+  return true;
 }
 
 /** 完了(OK)ボタンを押せないか。まとめ送信中も押せない(押しても黙って何も起きない状態を作らない)。 */
@@ -151,12 +115,12 @@ function doneText(flushing: boolean): string {
 }
 
 /** 完了ボタンの下に出す1行(溜めた件数、またはまとめ送信の失敗)。出すものが無ければ null。 */
-function pendingNote(failed: boolean, count: number): string | null {
+function pendingNote(failed: boolean, count: number, total: number): string | null {
   if (failed) {
-    return "まとめて送れませんでした(溜めたコメントは残っています。もう一度ボタンで送り直せます)";
+    return "まとめて送れませんでした(保存したコメントは残っています。もう一度ボタンで送り直せます)";
   }
-  if (count > 0) return `コメント${count}件をまとめて送ります`;
-  return null;
+  const progress = commentProgress(count, total);
+  return progress ? `${progress} 保存済み(完了でまとめて送ります)` : null;
 }
 
 /**
@@ -167,15 +131,17 @@ function pendingNote(failed: boolean, count: number): string | null {
 function PendingFoot({
   flushFailed,
   count,
+  total,
   styles,
   onDiscard,
 }: {
   flushFailed: boolean;
   count: number;
+  total: number;
   styles: Styles;
   onDiscard: () => void;
 }) {
-  const note = pendingNote(flushFailed, count);
+  const note = pendingNote(flushFailed, count, total);
   return (
     <>
       {note ? <Text style={styles.muted}>{note}</Text> : null}
@@ -204,7 +170,10 @@ function CardShots({
   active,
   onZoom,
   mutedStyle,
+  commented,
 }: {
+  /** この画像にコメントを保存済みか(カードの画像の下に印を出す)。 */
+  commented: boolean;
   item: ConfirmBoxItem;
   sources: ReturnType<typeof useItemImageSources>;
   shown: number;
@@ -221,6 +190,7 @@ function CardShots({
       <View key={source.key} style={shotItem}>
         <CardShot source={source} index={shown} label={caption} onZoom={onZoom} />
         {captionToShow(caption, item.subject) ? <Text style={mutedStyle}>{caption}</Text> : null}
+        {commented ? <Text style={mutedStyle}>✓ この画像のコメントは保存済み</Text> : null}
       </View>
     </ShotCarousel>
   );
@@ -237,10 +207,13 @@ function ImageViewer({
   index,
   total,
   onMove,
+  saved,
 }: {
   index: number;
   total: number;
   onMove: (delta: -1 | 1) => void;
+  /** この画像の保存済みコメントと消す操作(保存先はサーバー)。 */
+  saved: SavedComment;
   source: { uri: string } | null;
   label: string;
   colors: PaneColors;
@@ -275,15 +248,15 @@ function ImageViewer({
         <View style={st.body} {...handlers}>
           {source ? <ZoomableImage uri={source.uri} label={label} /> : null}
         </View>
-        {/* コメント欄は共通部品(どの画像ビューアでも必ず出す)。溜めるだけでカードは閉じない(2026-11-08)。 */}
+        {/* コメント欄は共通部品(どの画像ビューアでも必ず出す)。保存するだけでカードは閉じない・送らない(2026-11-09)。 */}
         <ImageCommentDock
           key={index}
           label={label}
           colors={colors}
           send={send}
+          saved={saved}
           disabledReason={disabledReason}
           testID="ufc-image-composer"
-          sentNotice="コメントを控えました(完了でまとめて送ります)"
         />
       </View>
     </Modal>
@@ -323,6 +296,31 @@ function CardStateMark({
 }) {
   if (approved || status === "open") return null;
   return <Text style={style}>{STATUS_TEXT[status]}</Text>;
+}
+
+/**
+ * 拡大している画像のコメント。入力は送信ではなくサーバーへの保存(印は「完了」の一括送信で付く)で、
+ * 保存済みの本文と、その保存を消す操作(消す=空で保存)も返す。保存できたら onSaved を呼ぶ。
+ */
+function useZoomComment(comments: ImageComments, zoom: number | null, onSaved: () => void) {
+  const { saved: all, save } = comments;
+  const at = zoom ?? 0;
+  const send = useCallback(
+    async (text: string) => {
+      const stored = await save(at, text);
+      if (stored) onSaved();
+      return stored;
+    },
+    [save, at, onSaved],
+  );
+  const saved = useMemo<SavedComment>(
+    () => ({
+      text: all.find((c) => c.index === at)?.text ?? null,
+      clear: () => save(at, ""),
+    }),
+    [all, at, save],
+  );
+  return { send, saved };
 }
 
 export function UiFinalCheckCard({
@@ -376,9 +374,10 @@ export function UiFinalCheckCard({
   const [focusN, setFocusN] = useState(0);
   const okRef = useRef(false);
   const sendRef = useRef<((text: string) => Promise<boolean>) | null>(null);
-  // 画像ごとのコメントはその場で送らず、モジュール側の Map に溜めて「完了」で1通にまとめる
-  // (2026-11-08 ユーザー指示)。カードが消えても失わないよう、件数はマウント時に Map から読む。
-  const [pendingN, setPendingN] = useState(() => pendingOf(item.id).length);
+  // 画像ごとのコメントはその場で送らず、サーバーへ保存して「完了」で1通にまとめる(2026-11-08 ユーザー指示、
+  // 2026-11-09 に保存先を端末内の溜めからサーバーへ変更。iPhone と Mac のどちらから開いても同じものが見える)。
+  const comments = useImageComments(item.id, loadsComments(flow.current, item));
+  const { refresh, clearSent } = comments;
   // まとめ送信中は「完了」の押し直しを無視する(二重送信を防ぐ)。
   const [flushing, setFlushing] = useState(false);
   const flushingRef = useRef(false);
@@ -392,32 +391,22 @@ export function UiFinalCheckCard({
    */
   const flushPending = useCallback(async (): Promise<boolean> => {
     if (flushingRef.current) return false;
-    // 送る配列はここで確定させる(送信中に足されたコメントを巻き込まない)。コピーなので、
-    // 送信の間に溜めへ足されても、この配列が書き換わることはない。
-    const snapshot = [...pendingOf(item.id)];
-    if (snapshot.length === 0) return true;
     flushingRef.current = true;
-    flushingItems.add(item.id);
     setFlushing(true);
     let sent = false;
     try {
-      sent = await flushImageComments(snapshot, sendRef.current);
+      // 送るのはサーバーの値を取り直したもの。送れた分だけ消し、送信中に書き直された分は残す。
+      sent = await flushSavedComments(refresh, clearSent, sendRef.current, (i) =>
+        shotCaption(item, i),
+      );
     } finally {
       flushingRef.current = false;
-      flushingItems.delete(item.id);
       setFlushing(false);
     }
-    // 送れなかったら溜めた内容は残す(もう一度ボタンを押せば送り直せる)。
-    if (!sent) {
-      setFlushFailed(true);
-      return false;
-    }
-    // 送れた分だけ消す。送信中に足されたコメントは残し、件数表示も残数へ更新する(中1)。
-    const left = dropPending(item.id, snapshot.length);
-    setPendingN(left);
-    setFlushFailed(false);
-    return true;
-  }, [item.id]);
+    // 送れなかったら保存は残す(もう一度ボタンを押せば送り直せる)。
+    setFlushFailed(!sent);
+    return sent;
+  }, [item, refresh, clearSent]);
   const ok = useCallback(async () => {
     if (okRef.current) return;
     okRef.current = true;
@@ -438,17 +427,21 @@ export function UiFinalCheckCard({
   }, [flushPending, onSkip]);
   // 送れない環境の逃げ道。押したらコメントを捨てて閉じる(黙って捨てないよう、失敗時だけ出す)。
   const discardAndDone = useCallback(() => {
-    clearPending(item.id);
-    setPendingN(0);
+    void clearSent(comments.saved);
     setFlushFailed(false);
     onDone(item);
-  }, [item, onDone]);
+  }, [item, onDone, clearSent, comments.saved]);
   // 会話を開く(💬)か、畳んだカードを開いたら「その返事は見た」と台帳へ書く。
   // 画面に出ているだけでは既読にしない: 再読み込み・絞り込み切替で印が勝手に消えないため。
   const focusInput = useCallback(() => {
     onSeen(item.id);
     setFocusN((n) => n + 1);
   }, [onSeen, item.id]);
+  // 拡大を開くたびサーバーの保存を取り直す(別の端末で書いた/書き直したコメントを反映する)。
+  const zoomOpen = zoom !== null;
+  useEffect(() => {
+    if (zoomOpen) void refresh();
+  }, [zoomOpen, refresh]);
   const closeZoom = useCallback(() => {
     setZoom((z) => {
       if (z !== null) setShotIdx(z);
@@ -482,17 +475,8 @@ export function UiFinalCheckCard({
     onReply(item.id);
     if (isOpenCard) onSeen(item.id);
   }, [isOpenCard, onReply, onSeen, item.id]);
-  // 画像コメントは送らずに溜めるだけ(印は ImageCommentDock 側で各コメントの先頭に付いている)。
-  // true を返すのは、入力欄を空にして「控えました」を出させるため。
-  const sendImageComment = useCallback(
-    async (text: string) => {
-      addPending(item.id, text);
-      setPendingN(pendingOf(item.id).length);
-      setFlushFailed(false);
-      return true;
-    },
-    [item.id],
-  );
+  const clearFailed = useCallback(() => setFlushFailed(false), []);
+  const { send: sendImageComment, saved: zoomSaved } = useZoomComment(comments, zoom, clearFailed);
   const approved = item.state === "approved";
   const isCurrent = flow.current === item.id;
   const status = ufcStatus(flow, item.id);
@@ -590,6 +574,7 @@ export function UiFinalCheckCard({
               active={isCurrent && zoom === null}
               onZoom={setZoom}
               mutedStyle={styles.muted}
+              commented={comments.saved.some((c) => c.index === shown)}
             />
             {fixes.length > 0 ? (
               <View style={bullets}>
@@ -642,7 +627,8 @@ export function UiFinalCheckCard({
                 </View>
                 <PendingFoot
                   flushFailed={flushFailed}
-                  count={pendingN}
+                  count={comments.saved.length}
+                  total={sources.length}
                   styles={styles}
                   onDiscard={discardAndDone}
                 />
@@ -658,6 +644,7 @@ export function UiFinalCheckCard({
       {collapsed ? null : (
         <ImageViewer
           source={zoomSource}
+          saved={zoomSaved}
           label={zoom === null ? "" : shotCaption(item, zoom)}
           colors={colors}
           // まとめ送信中はコメントを足せない(足しても送った配列に入らず、残りとして次回に回るため)。

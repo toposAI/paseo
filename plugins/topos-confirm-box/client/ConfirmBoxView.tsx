@@ -71,10 +71,19 @@ import { isUsableAgentId, shouldSwitchPaneOnCardPress } from "../shared/card-pan
 import { useCardPaneRoute } from "./useCardPaneRoute.js";
 import { useConfirmBoxPane } from "./useConfirmBoxPane.js";
 import { QuestionAnswer } from "./QuestionAnswer.js";
-import { UfcBar, UiFinalCheckCard, prunePending } from "./UiFinalCheckCard.js";
+import { UfcBar, UiFinalCheckCard } from "./UiFinalCheckCard.js";
 import { useUfcFlow } from "./useUfcFlow.js";
 import { nextOpen } from "../shared/ufc-flow.js";
 import { isUiFinalCheck } from "../shared/ui-final-check.js";
+import {
+  UI_SCOPES,
+  UI_SCOPE_LABELS,
+  filterByScope,
+  loadStoredUiScope,
+  saveStoredUiScope,
+  scopeCounts,
+} from "../shared/ui-scope.js";
+import type { UiScope } from "../shared/ui-scope.js";
 import type { QuestionAnswerColors } from "./QuestionAnswer.js";
 import type {
   ConfirmBoxDepth,
@@ -164,6 +173,12 @@ export function ConfirmBoxView({
   const [prio, setPrio] = useState<string>("all");
   const [filterOpen, setFilterOpen] = useState(false);
   const [sortNew, setSortNew] = useState(false);
+  // UI変更 / それ以外 / すべて。選ぶと端末に覚えておく(開き直しても同じ切替で始まる)。
+  const [uiScope, setUiScope] = useState<UiScope>(() => loadStoredUiScope(scopeStorage()));
+  const chooseScope = useCallback((next: UiScope) => {
+    setUiScope(next);
+    saveStoredUiScope(scopeStorage(), next);
+  }, []);
   const [showDone, setShowDone] = useState(false);
   // 判断印(`judgment: true`)の無い旧形式(選択肢つき)は既定では出さない。押した時だけ並べる。
   const [legacyOff, setLegacyOff] = useState(true);
@@ -206,14 +221,6 @@ export function ConfirmBoxView({
       if (timer) clearTimeout(timer);
     };
   }, [reload]);
-
-  // 一覧から居なくなったカードの溜め(画像コメント)を捨てる。片付いたカードの溜めが永久に残ると、
-  // 同じ id が再び来たときに古いコメントが混ざる(2026-11-08 出口レビュー2巡目 低1)。送信中の id は残す。
-  // まだ一覧を取れていない(null)ときは何もしない(取れていないだけで溜めを消さない)。
-  useEffect(() => {
-    if (!data) return;
-    prunePending(data.items.map((v) => v.id));
-  }, [data]);
 
   // 一覧から居なくなった項目の「受け取りました」と畳み印を捨てる(同じ id が再投函されたとき残らないように)。
   useEffect(() => {
@@ -688,7 +695,7 @@ export function ConfirmBoxView({
 
   // 判断タブは判断印のある項目と Paseo 承認待ちだけ。通知・バグ報告・完了報告は専用タブにだけ出す。
   // 印の無い旧形式(選択肢つき)は「印なし(旧形式)」を押した時だけ加える。
-  const visible = useMemo(
+  const baseRows = useMemo(
     () =>
       judgmentTabRows(items, {
         showDone,
@@ -698,6 +705,9 @@ export function ConfirmBoxView({
       }),
     [items, showDone, prio, sortNew, legacyOff],
   );
+  // 上部の「UI変更 / それ以外 / すべて」。件数は他の絞り込み後の行で数える(押したときの件数と一致させる)。
+  const scopeNumbers = useMemo(() => scopeCounts(baseRows), [baseRows]);
+  const visible = useMemo(() => filterByScope(baseRows, uiScope), [baseRows, uiScope]);
 
   // 「UIの最終チェック」を順に片付ける状態(見ているカード・返事待ち・未読の印)。
   // **一覧そのもの**(ufcAllIds)は絞り込みで隠れても消さずに flow へ渡す。絞り込み後の一覧だけを渡すと、
@@ -855,6 +865,11 @@ export function ConfirmBoxView({
   } else {
     content = (
       <View style={s.listColumn}>
+        <View style={s.row}>
+          {UI_SCOPES.map((k) =>
+            chip(`${UI_SCOPE_LABELS[k]} ${scopeNumbers[k]}`, uiScope === k, () => chooseScope(k)),
+          )}
+        </View>
         <Pressable accessibilityRole="button" style={s.filterLine} onPress={toggleFilter}>
           <Text style={s.text}>{filterSummary}</Text>
           <Text style={s.muted}>{filterOpen ? "▲" : "▼"}</Text>
@@ -1345,6 +1360,15 @@ const UNSELECTED = { selected: false };
 const NO_QUESTIONS: NonNullable<ConfirmBoxItem["questions"]> = [];
 
 type Styles = Record<string, object>;
+
+/** ブラウザの保存領域(無い環境・アクセスが投げる環境では undefined)。 */
+function scopeStorage(): Pick<Storage, "getItem" | "setItem"> | undefined {
+  try {
+    return globalThis.localStorage ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** 判断タブの絞り込みバーの1行要約。 */
 function summarizeFilter({

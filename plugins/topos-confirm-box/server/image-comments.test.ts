@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { batchCommentText, commentProgress, orderedComments } from "../shared/image-comments.js";
+import {
+  clearSentImageComments,
+  IMAGE_COMMENTS_FILE,
+  listImageComments,
+  setImageComment,
+} from "./image-comments.js";
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "imgcomments-"));
+
+test("保存して取得できる(画像の並び順・別カードと混ざらない)", () => {
+  const d = tmp();
+  setImageComment(d, "card1", 2, "三枚目");
+  setImageComment(d, "card1", 0, "一枚目");
+  setImageComment(d, "card2", 0, "別カード");
+  assert.deepEqual(listImageComments(d, "card1"), [
+    { index: 0, text: "一枚目" },
+    { index: 2, text: "三枚目" },
+  ]);
+  assert.deepEqual(listImageComments(d, "card2"), [{ index: 0, text: "別カード" }]);
+  assert.deepEqual(listImageComments(d, "none"), []);
+});
+
+test("保存し直すと上書きでき、空にすると消える", () => {
+  const d = tmp();
+  setImageComment(d, "c", 1, "最初");
+  setImageComment(d, "c", 1, "  書き直し  ");
+  assert.deepEqual(listImageComments(d, "c"), [{ index: 1, text: "書き直し" }]);
+  assert.deepEqual(setImageComment(d, "c", 1, "   "), []);
+  assert.deepEqual(listImageComments(d, "c"), []);
+});
+
+test("別の呼び出し(=別端末)からも同じ内容が読める", () => {
+  const d = tmp();
+  setImageComment(d, "c", 0, "iPhoneで書いた");
+  // ファイルから読み直す(プロセス内の状態に頼らない)
+  assert.ok(fs.existsSync(path.join(d, IMAGE_COMMENTS_FILE)));
+  assert.deepEqual(listImageComments(d, "c"), [{ index: 0, text: "iPhoneで書いた" }]);
+});
+
+test("送れた分だけ消し、送信中に書き直された分は残す", () => {
+  const d = tmp();
+  setImageComment(d, "c", 0, "A");
+  setImageComment(d, "c", 1, "B");
+  const sent = listImageComments(d, "c");
+  setImageComment(d, "c", 1, "B2"); // 送信中に別端末で書き直し
+  const left = clearSentImageComments(d, "c", sent);
+  assert.deepEqual(left, [{ index: 1, text: "B2" }]);
+  assert.deepEqual(clearSentImageComments(d, "c", left), []);
+  assert.deepEqual(listImageComments(d, "c"), []);
+});
+
+test("壊れたファイルは空として扱い、次の保存で作り直す", () => {
+  const d = tmp();
+  fs.writeFileSync(path.join(d, IMAGE_COMMENTS_FILE), "{broken");
+  assert.deepEqual(listImageComments(d, "c"), []);
+  setImageComment(d, "c", 0, "x");
+  assert.deepEqual(listImageComments(d, "c"), [{ index: 0, text: "x" }]);
+});
+
+test("不正な入力は拒む", () => {
+  const d = tmp();
+  assert.throws(() => setImageComment(d, " ", 0, "x"));
+  assert.throws(() => setImageComment(d, "c", -1, "x"));
+});
+
+test("完了での一括送信文: 画像順に印を付けて1通にまとめ、空なら送るものが無い", () => {
+  const label = (i: number) => `画像${i + 1}`;
+  assert.equal(batchCommentText([], label), null);
+  assert.equal(batchCommentText([{ index: 0, text: "  " }], label), null);
+  const text = batchCommentText(
+    [
+      { index: 2, text: "三" },
+      { index: 0, text: "一" },
+    ],
+    label,
+  );
+  assert.ok(text);
+  const parts = text.split("\n\n");
+  assert.equal(parts.length, 2);
+  assert.ok(parts[0]?.includes("【画像1へのコメント】一"));
+  assert.ok(parts[1]?.includes("【画像3へのコメント】三"));
+  assert.deepEqual(
+    orderedComments([
+      { index: 3, text: "d" },
+      { index: 1, text: "b" },
+    ]).map((c) => c.index),
+    [1, 3],
+  );
+});
+
+test("進み具合の1行", () => {
+  assert.equal(commentProgress(2, 5), "コメント 2/5 枚");
+  assert.equal(commentProgress(0, 5), null);
+  assert.equal(commentProgress(1, 0), null);
+});
