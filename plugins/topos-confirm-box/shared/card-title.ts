@@ -37,8 +37,10 @@ export const HEADING_MAX = 80;
 /**
  * iPhone幅(1行およそ20字)で2行に収まる目安の字数。これを超えたら読点で畳む。
  * 畳めたときの結果は「…」込みで最長 44 字。読点も助詞も無い題は畳めずに残り、
- * HEADING_MAX の歯止め(80字)まで伸びるので、幅の狭い端末では3行になり得る
- * (どちらも描画側の numberOfLines=3 で受ける)。行数任せにすると、語の区切り
+ * HEADING_MAX の歯止め(80字)まで伸びる。幅の狭い端末(1行およそ20字)では 44 字でも
+ * 3行に当たり、80 字なら4行ぶんだが、描画側は numberOfLines=3 なので3行目から先は
+ * 描画側の省略記号で切られる(歯止めは「桁違いに長い題」を画面の外へあふれさせない
+ * 最後の壁で、見た目を整えるためのものではない)。行数任せにすると、語の区切り
  * (CJK は助詞の直後しか折れない)の都合で行の右端が 280/171/319 のようにギザギザになり
  * 「変なところで改行」に見えたため、字数で畳んでから描かせる
  * (2026-11-08 ui-visual-check の差し戻し)。
@@ -63,8 +65,8 @@ export function headingText(raw: string): string {
   // 「PC」だけになる。区切りの「 / 」は質問の区切りとは限らない)。
   const parts = s.split(/\s+\/\s+/);
   let head = parts.length > 1 && parts[0].trim().length >= MIN_HEAD_CHARS ? parts[0].trim() : s;
-  // 最初の文の終わり(。？！!)までを1つの見出しとみなす。12字目より前で終わる文なら
-  // 切らずに題をそのまま残す(長さは後段の畳みで抑える)。
+  // 最初の文の終わり(。？！!)までを1つの見出しとみなす。区切りが MIN_HEAD_CHARS より
+  // 手前(12字以内で終わる文)なら切らずに題をそのまま残す(長さは後段の畳みで抑える)。
   const m = /[。？！?!]/.exec(head);
   if (m && m.index >= MIN_HEAD_CHARS) head = head.slice(0, m.index + 1);
   if (head.length > HEADING_SOFT) head = foldAtClause(head, HEADING_SOFT);
@@ -81,8 +83,8 @@ export function headingText(raw: string): string {
 
 /**
  * `limit` 字を超える題を、上限より前の**最後の読点**で畳む(読点が無ければ語の切れ目のうち
- * 一番後ろ)。文の途中で切ったことが分かるよう「…」を付ける。切る位置が浅すぎる(12字未満)
- * ときは畳まず、描画側の行数上限に任せる。
+ * 一番後ろ)。文の途中で切ったことが分かるよう「…」を付ける。切る位置が浅すぎる
+ * (読点・助詞が12字目までしか無い)ときは畳まず、描画側の行数上限に任せる。
  */
 function foldAtClause(s: string, limit: number): string {
   const cut = s.slice(0, limit + 1);

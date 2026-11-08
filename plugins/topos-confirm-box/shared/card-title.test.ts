@@ -101,3 +101,19 @@ test("読点が無い題は助詞の直後で畳む", () => {
   assert.ok(h.length <= HEADING_SOFT + 2, `${h.length}`);
   assert.ok(t.startsWith(h.slice(0, -1)), h);
 });
+
+test("切るかどうかの境目は MIN_HEAD_CHARS(12字)と HEADING_SOFT(42字)", () => {
+  // 12字以内で終わる文は切らない(「了解です。」だけで見出しになるのを防ぐ)
+  const short = "了解です。ほかに連絡はありませんか";
+  assert.equal(headingText(short), short);
+  // 13字目に「。」が来ればそこまでを1つの見出しとして切る
+  const justOver = "あいうえおかきくけこさし。すせそたちつてと";
+  assert.equal(headingText(justOver), "あいうえおかきくけこさし。");
+  // 42字ちょうどは畳まない/43字から畳みに入る。読点も助詞も無い題は畳めないので、
+  // どちらも「…」は付かない(歯止めは HEADING_MAX の側)
+  const at42 = "あ".repeat(HEADING_SOFT);
+  assert.equal(headingText(at42), at42);
+  const at43 = "あ".repeat(HEADING_SOFT + 1);
+  assert.equal(headingText(at43), at43);
+  assert.ok(!at43.endsWith("…"));
+});
