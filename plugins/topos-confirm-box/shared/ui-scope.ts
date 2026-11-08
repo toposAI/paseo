@@ -1,5 +1,5 @@
 /**
- * 一覧上部の「UI変更 / それ以外 / すべて」の切替(2026-11-09 ユーザー指示「上部のソートでUI変更と
+ * 一覧上部の「UI変更 / それ以外 / 全て」の切替(2026-11-09 ユーザー指示「上部のソートでUI変更と
  * それ以外で分けられるように」)。純関数だけ(画面からも試験からも使う)。
  *
  * 「UI変更」= 画面確認のカード(group が `ui-final-check`、または件名が「UIの最終チェック」で始まる、
@@ -15,7 +15,7 @@ export const DEFAULT_UI_SCOPE: UiScope = "all";
 export const UI_SCOPE_LABELS: Record<UiScope, string> = {
   ui: "UI変更",
   other: "それ以外",
-  all: "すべて",
+  all: "全て",
 };
 
 /** 保存先のキー(localStorage)。 */
@@ -46,7 +46,7 @@ export function scopeCounts(items: readonly ScopeItem[]): Record<UiScope, number
   return { ui, other: items.length - ui, all: items.length };
 }
 
-/** 保存値・外から来た値を安全に切替へ寄せる(未知の値は「すべて」)。 */
+/** 保存値・外から来た値を安全に切替へ寄せる(未知の値は「全て」)。 */
 export function normalizeUiScope(value: unknown): UiScope {
   return UI_SCOPES.includes(value as UiScope) ? (value as UiScope) : DEFAULT_UI_SCOPE;
 }

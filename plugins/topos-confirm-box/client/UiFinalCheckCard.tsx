@@ -144,7 +144,7 @@ function PendingFoot({
   const note = pendingNote(flushFailed, count, total);
   return (
     <>
-      {note ? <Text style={styles.muted}>{note}</Text> : null}
+      {note ? <Text style={styles.savedNote}>{note}</Text> : null}
       {flushFailed ? (
         <Pressable
           accessibilityRole="button"
@@ -170,6 +170,7 @@ function CardShots({
   active,
   onZoom,
   mutedStyle,
+  savedStyle,
   commented,
 }: {
   /** この画像にコメントを保存済みか(カードの画像の下に印を出す)。 */
@@ -181,6 +182,7 @@ function CardShots({
   active: boolean;
   onZoom: ComponentProps<typeof CardShot>["onZoom"];
   mutedStyle: ComponentProps<typeof Text>["style"];
+  savedStyle: ComponentProps<typeof Text>["style"];
 }) {
   const source = sources[shown];
   if (!source) return null;
@@ -190,7 +192,7 @@ function CardShots({
       <View key={source.key} style={shotItem}>
         <CardShot source={source} index={shown} label={caption} onZoom={onZoom} />
         {captionToShow(caption, item.subject) ? <Text style={mutedStyle}>{caption}</Text> : null}
-        {commented ? <Text style={mutedStyle}>✓ この画像のコメントは保存済み</Text> : null}
+        {commented ? <Text style={savedStyle}>✓ この画像のコメントは保存済み</Text> : null}
       </View>
     </ShotCarousel>
   );
@@ -574,6 +576,7 @@ export function UiFinalCheckCard({
               active={isCurrent && zoom === null}
               onZoom={setZoom}
               mutedStyle={styles.muted}
+              savedStyle={styles.savedNote}
               commented={comments.saved.some((c) => c.index === shown)}
             />
             {fixes.length > 0 ? (

@@ -140,7 +140,7 @@ export function ImageCommentDock({
         backgroundColor: colors.surface1 ?? colors.surface0 ?? "transparent",
         paddingBottom: 12,
       },
-      mark: { color: "#9fd6a8", fontSize: 12, padding: 8, paddingBottom: 0 },
+      mark: { color: colors.foreground, fontSize: 12, padding: 8, paddingBottom: 0 },
       clear: {
         color: colors.foregroundMuted,
         fontSize: 12,
@@ -148,15 +148,19 @@ export function ImageCommentDock({
         textDecorationLine: "underline" as const,
       },
       notice: { color: "#ffb4a8", fontSize: 12, padding: 8 },
-      noticeOk: { color: "#9fd6a8", fontSize: 12, padding: 8 },
+      noticeOk: { color: colors.foreground, fontSize: 12, padding: 8 },
     }),
-    [colors.surface0, colors.surface1, colors.foregroundMuted],
+    [colors.surface0, colors.surface1, colors.foregroundMuted, colors.foreground],
   );
+  const justSaved = notice === SAVED_NOTICE;
   return (
     <View style={st.dock}>
       {saved?.text ? (
         <View style={savedRow}>
-          <Text style={st.mark}>✓ 保存済み(書き直して保存し直せます)</Text>
+          {/* 保存直後の知らせと「保存済み」は同じ内容なので1行にする(保存直後は知らせ、開き直しは保存済み)。 */}
+          <Text style={st.mark}>
+            {justSaved ? SAVED_NOTICE : "✓ 保存済み(書き直して保存し直せます)"}
+          </Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="保存したコメントを消す"
@@ -166,7 +170,9 @@ export function ImageCommentDock({
           </Pressable>
         </View>
       ) : null}
-      {notice ? <Text style={noticeOk ? st.noticeOk : st.notice}>{notice}</Text> : null}
+      {notice && !(justSaved && saved?.text) ? (
+        <Text style={noticeOk ? st.noticeOk : st.notice}>{notice}</Text>
+      ) : null}
       {/* マイクが使えない環境で押したときの理由をここに出す(本体の composer にも案内が出る)。 */}
       {tools.toolNotice ? <Text style={st.notice}>{tools.toolNotice}</Text> : null}
       <PaneComposer

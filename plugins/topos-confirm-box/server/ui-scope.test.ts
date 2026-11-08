@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  UI_SCOPE_LABELS,
   UI_SCOPE_STORAGE_KEY,
   filterByScope,
   isUiChangeCard,
@@ -62,4 +63,8 @@ test("選択は保存して読み戻せ、壊れた値・保存不可でも落�
     },
   };
   assert.equal(saveStoredUiScope(throwing, "ui"), false);
+});
+
+test("ラベルは並び替え欄の「全て」と表記をそろえる", () => {
+  assert.equal(UI_SCOPE_LABELS.all, "全て");
 });

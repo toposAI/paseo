@@ -173,7 +173,7 @@ export function ConfirmBoxView({
   const [prio, setPrio] = useState<string>("all");
   const [filterOpen, setFilterOpen] = useState(false);
   const [sortNew, setSortNew] = useState(false);
-  // UI変更 / それ以外 / すべて。選ぶと端末に覚えておく(開き直しても同じ切替で始まる)。
+  // UI変更 / それ以外 / 全て。選ぶと端末に覚えておく(開き直しても同じ切替で始まる)。
   const [uiScope, setUiScope] = useState<UiScope>(() => loadStoredUiScope(scopeStorage()));
   const chooseScope = useCallback((next: UiScope) => {
     setUiScope(next);
@@ -335,6 +335,8 @@ export function ConfirmBoxView({
         fontWeight: "600" as const,
       },
       muted: { color: c.foregroundMuted, fontSize: 12 },
+      // 保存済みの注記。薄い灰色だと背景に埋もれるので本文色で出す。
+      savedNote: { color: c.foreground, fontSize: 12 },
       text: { color: c.foreground, fontSize: 13 },
       badge: { color: c.accent, fontSize: 11 },
       // 返事の目印。UIの最終チェックカードの状態チップ(UiFinalCheckCard)と同じ見た目に揃える。
@@ -705,7 +707,7 @@ export function ConfirmBoxView({
       }),
     [items, showDone, prio, sortNew, legacyOff],
   );
-  // 上部の「UI変更 / それ以外 / すべて」。件数は他の絞り込み後の行で数える(押したときの件数と一致させる)。
+  // 上部の「UI変更 / それ以外 / 全て」。件数は他の絞り込み後の行で数える(押したときの件数と一致させる)。
   const scopeNumbers = useMemo(() => scopeCounts(baseRows), [baseRows]);
   const visible = useMemo(() => filterByScope(baseRows, uiScope), [baseRows, uiScope]);
 
