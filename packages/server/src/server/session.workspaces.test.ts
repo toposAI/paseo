@@ -9602,3 +9602,112 @@ test("workspace.create.request reports an archived explicit project", async () =
     errorCode: "archived_project",
   });
 });
+
+describe("workspace restore unarchives agents archived with the workspace", () => {
+  const WS_ARCHIVED_AT = "2026-03-10T00:00:00.000Z";
+
+  async function restoreWith(options: {
+    workspaceArchivedAt: string | null;
+    agents: Array<{ id: string; workspaceId: string; archivedAt: string | null }>;
+  }) {
+    const session = createSessionForWorkspaceTests({ appVersion: "0.1.105" });
+    let project = createPersistedProjectRecord({
+      projectId: REPO_CWD,
+      rootPath: REPO_CWD,
+      kind: "git",
+      displayName: "repo",
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: WS_ARCHIVED_AT,
+      archivedAt: options.workspaceArchivedAt,
+    });
+    let workspace = createPersistedWorkspaceRecord({
+      workspaceId: "ws-restore-agents",
+      projectId: project.projectId,
+      cwd: REPO_CWD,
+      kind: "directory",
+      displayName: "repo",
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: WS_ARCHIVED_AT,
+      archivedAt: options.workspaceArchivedAt,
+    });
+    const stored: StoredAgentRecord[] = options.agents.map((agent) => ({
+      ...makeStoredAgent({ id: agent.id, cwd: REPO_CWD, updatedAt: WS_ARCHIVED_AT }),
+      workspaceId: agent.workspaceId,
+      archivedAt: agent.archivedAt,
+    }));
+    const unarchived: string[] = [];
+    session.filesystem.isDirectory = async () => true;
+    session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
+    session.projectRegistry.list = async () => [project];
+    session.projectRegistry.upsert = async (record: PersistedProjectRecord) => {
+      project = record;
+    };
+    session.workspaceRegistry.get = async (id: string) =>
+      id === workspace.workspaceId ? workspace : null;
+    session.workspaceRegistry.list = async () => [workspace];
+    session.workspaceRegistry.upsert = async (record: PersistedWorkspaceRecord) => {
+      workspace = record;
+    };
+    Object.assign(session.agentStorage, {
+      listByWorkspace: async (id: string) => stored.filter((record) => record.workspaceId === id),
+    });
+    Object.assign(session.agentManager, {
+      unarchiveSnapshot: async (agentId: string) => {
+        unarchived.push(agentId);
+        return true;
+      },
+      notifyAgentState: () => {},
+    });
+    session.listAgentPayloads = async () => [];
+    await session.handleMessage({
+      type: "workspace.recovery.restore.request",
+      requestId: "req-restore-agents",
+      workspaceId: workspace.workspaceId,
+    });
+    return { unarchived, workspace };
+  }
+
+  test("unarchives agents archived within the window of the workspace archive", async () => {
+    const { unarchived, workspace } = await restoreWith({
+      workspaceArchivedAt: WS_ARCHIVED_AT,
+      agents: [
+        { id: "a-same", workspaceId: "ws-restore-agents", archivedAt: "2026-03-10T00:00:00.013Z" },
+        { id: "a-edge", workspaceId: "ws-restore-agents", archivedAt: "2026-03-10T00:00:05.000Z" },
+      ],
+    });
+    expect(workspace.archivedAt).toBeNull();
+    expect(unarchived.sort()).toEqual(["a-edge", "a-same"]);
+  });
+
+  test("keeps agents archived outside the window", async () => {
+    const { unarchived } = await restoreWith({
+      workspaceArchivedAt: WS_ARCHIVED_AT,
+      agents: [
+        {
+          id: "a-manual",
+          workspaceId: "ws-restore-agents",
+          archivedAt: "2026-03-09T00:00:00.000Z",
+        },
+        { id: "a-late", workspaceId: "ws-restore-agents", archivedAt: "2026-03-10T00:00:05.001Z" },
+        { id: "a-live", workspaceId: "ws-restore-agents", archivedAt: null },
+      ],
+    });
+    expect(unarchived).toEqual([]);
+  });
+
+  test("does not touch agents of other workspaces", async () => {
+    const { unarchived } = await restoreWith({
+      workspaceArchivedAt: WS_ARCHIVED_AT,
+      agents: [{ id: "a-other", workspaceId: "ws-other", archivedAt: WS_ARCHIVED_AT }],
+    });
+    expect(unarchived).toEqual([]);
+  });
+
+  test("does nothing when the workspace was not archived", async () => {
+    const { unarchived } = await restoreWith({
+      workspaceArchivedAt: null,
+      agents: [{ id: "a-same", workspaceId: "ws-restore-agents", archivedAt: WS_ARCHIVED_AT }],
+    });
+    expect(unarchived).toEqual([]);
+  });
+});

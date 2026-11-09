@@ -940,7 +940,15 @@ export class Session {
       getProject: (projectId) => this.projectRegistry.get(projectId),
       isDirectory: (path) => this.filesystem.isDirectory(path),
       unarchiveWorkspace: async (workspace) => {
+        // Read before the record is overwritten with archivedAt: null.
+        const workspaceArchivedAt = workspace.archivedAt;
         await this.workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace);
+        if (workspaceArchivedAt) {
+          await this.unarchiveAgentsArchivedWithWorkspace(
+            workspace.workspaceId,
+            workspaceArchivedAt,
+          );
+        }
       },
     });
     this.checkoutSession = new CheckoutSession({
@@ -5938,6 +5946,49 @@ export class Session {
       projectRootPath: project.rootPath,
       projectKind: project.kind,
     };
+  }
+
+  private async unarchiveAgentsArchivedWithWorkspace(
+    workspaceId: string,
+    workspaceArchivedAt: string,
+  ): Promise<void> {
+    // Workspace archive stamps its agents within milliseconds of the workspace itself.
+    // Agents archived by hand at a different time must stay archived.
+    const WORKSPACE_ARCHIVE_WINDOW_MS = 5000;
+    const workspaceArchivedMs = Date.parse(workspaceArchivedAt);
+    if (Number.isNaN(workspaceArchivedMs)) return;
+    try {
+      const records = await this.agentStorage.listByWorkspace(workspaceId);
+      for (const record of records) {
+        if (!record.archivedAt) continue;
+        const agentArchivedMs = Date.parse(record.archivedAt);
+        if (
+          Number.isNaN(agentArchivedMs) ||
+          Math.abs(agentArchivedMs - workspaceArchivedMs) > WORKSPACE_ARCHIVE_WINDOW_MS
+        ) {
+          continue;
+        }
+        try {
+          await unarchiveAgentState(
+            this.agentStorage,
+            this.agentManager,
+            record.id,
+            undefined,
+            "workspace_restore",
+          );
+        } catch (error) {
+          this.sessionLogger.warn(
+            { err: error, workspaceId, agentId: record.id },
+            "Failed to unarchive agent during workspace restore",
+          );
+        }
+      }
+    } catch (error) {
+      this.sessionLogger.warn(
+        { err: error, workspaceId },
+        "Failed to list agents during workspace restore",
+      );
+    }
   }
 
   private async restoreWorkspaceAndEmit(workspaceId: string): Promise<void> {
