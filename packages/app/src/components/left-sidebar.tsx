@@ -580,9 +580,10 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
   },
+  // overflowX is web-only and absent from React Native's ViewStyle type.
   footerBarOverflowing: {
     overflowX: "auto",
-  },
+  } as never,
   footerBarItems: {
     flexGrow: 1,
   },
