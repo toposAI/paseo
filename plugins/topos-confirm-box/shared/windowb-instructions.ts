@@ -7,6 +7,7 @@
  * Node/React のどちらのAPIも使わない(両ランタイムが import する)。
  */
 import {
+  WINDOW_B_JOB_STATE,
   WINDOW_B_KIND,
   type WindowBInstruction,
   type WindowBInstructionsOutput,
@@ -443,4 +444,96 @@ export function noticeLines(
   const rest = lines.length - limit;
   shown[limit - 1] = `${shown[limit - 1]} ほか${rest}件`;
   return shown;
+}
+
+// ---------------------------------------------------------------- 仕事単位の行(2026-11-09)
+
+/**
+ * 仕事単位の行。1行=1つの仕事(依頼ID・担当スレ)。同じ子スレに振られた複数の指示は children に束ねる。
+ * 古いサーバは jobs を返さない(画面は従来の items をそのまま出す)。
+ */
+export type WindowBJob = NonNullable<WindowBInstructionsOutput["jobs"]>[number];
+
+/** 仕事の並び(止まっている → ユーザー待ち → 進行中 → 済み)。知らない語は進行中の側に置く。 */
+export function jobStateRank(state: string): number {
+  if (state === WINDOW_B_JOB_STATE.stalled) return 0;
+  if (state === WINDOW_B_JOB_STATE.waiting) return 1;
+  if (state === WINDOW_B_JOB_STATE.working) return 2;
+  return state === WINDOW_B_JOB_STATE.done ? 4 : 3;
+}
+
+/**
+ * 見せ方に合わせた仕事の行。既定(active)は済みを隠し、下の「済み(n)」ボタンで済みだけを見せる。
+ * 並びは状態の順(サーバの並びが崩れていても画面で直す)。
+ */
+export function visibleJobs(data: WindowBInstructionsOutput | null, mode: ListMode): WindowBJob[] {
+  const jobs = data?.jobs;
+  if (!jobs) return [];
+  return jobs
+    .filter((j) =>
+      mode === "active" ? j.state !== WINDOW_B_JOB_STATE.done : j.state === WINDOW_B_JOB_STATE.done,
+    )
+    .map((j, i) => ({ j, i }))
+    .sort((a, b) => jobStateRank(a.j.state) - jobStateRank(b.j.state) || a.i - b.i)
+    .map((x) => x.j);
+}
+
+/**
+ * 見出しの件数。数えるのは**動いている仕事**の数で、指示の数ではない
+ * (2026-11-09「補助スレが20個しか立ってないのに指示が30個もあります」)。
+ */
+export function jobCountText(data: WindowBInstructionsOutput | null): string | null {
+  const c = data?.jobCounts;
+  if (!c) return null;
+  const n = (k: string) => c[k] ?? 0;
+  return [
+    `止まっている ${n(WINDOW_B_JOB_STATE.stalled)}`,
+    `ユーザー待ち ${n(WINDOW_B_JOB_STATE.waiting)}`,
+    `進行中 ${n(WINDOW_B_JOB_STATE.working)}`,
+  ].join(" / ");
+}
+
+/** 「済み」の折りたたみボタンの文字。 */
+export function jobDoneButtonText(mode: ListMode, doneCount: number): string {
+  return mode === "done" ? "一覧にもどる" : `済み(${doneCount}件)`;
+}
+
+/** 仕事の一覧が空のときの文。 */
+export function jobEmptyText(mode: ListMode): string {
+  return mode === "done" ? "直近3日の済みはありません" : "動いている仕事はありません";
+}
+
+/** 行に出す「指示N件」(1件なら出さない)。 */
+export function jobCountLabel(job: { count: number }): string | null {
+  return job.count > 1 ? `指示${job.count}件` : null;
+}
+
+/**
+ * 仕事の一覧を上限で切っているときの注記。件数は**仕事の数**(指示の数ではない)で数える
+ * (古い `truncationNote` は指示の数なので、仕事の行を出すときはこちらを使う)。
+ */
+export function jobTruncationNote(
+  data: WindowBInstructionsOutput,
+  omitTotal = false,
+): string | null {
+  if (!data.jobs) return null;
+  const total = data.jobTotal ?? data.jobs.length;
+  if (total <= data.jobs.length) return null;
+  return omitTotal
+    ? `上位${data.jobs.length}件を表示`
+    : `全${total}件中 上位${data.jobs.length}件を表示`;
+}
+
+/** 子の状態の語(古いサーバは jobState が無いので状態の語で出す)。 */
+export function jobChildStateText(child: {
+  jobState?: string;
+  stage?: string;
+  kind?: string;
+}): string {
+  const state = child.jobState;
+  if (state === WINDOW_B_JOB_STATE.done) return "済み";
+  if (state === WINDOW_B_JOB_STATE.waiting) return "ユーザー待ち";
+  if (state === WINDOW_B_JOB_STATE.stalled) return "止まっている";
+  if (state === WINDOW_B_JOB_STATE.working) return "進行中";
+  return child.stage ?? child.kind ?? "";
 }

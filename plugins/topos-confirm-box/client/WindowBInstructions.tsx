@@ -21,6 +21,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import {
   windowBInstructionsRpc,
+  WINDOW_B_JOB_STATE,
   WINDOW_B_KIND,
   type WindowBInstruction,
   type WindowBInstructionsOutput,
@@ -30,6 +31,12 @@ import {
   emptyText,
   type ListMode,
   hiddenAutoText,
+  jobChildStateText,
+  jobCountLabel,
+  jobCountText,
+  jobDoneButtonText,
+  jobEmptyText,
+  jobTruncationNote,
   keepLastOnFailure,
   NOTICE_MAX_LINES,
   ownerLine,
@@ -39,8 +46,10 @@ import {
   paneLocation,
   routeText,
   rowTitle,
+  visibleJobs,
   visibleRoutes,
   visibleRows,
+  type WindowBJob,
   headCountText,
   staleNotice,
   truncationNote,
@@ -276,6 +285,230 @@ function Row({
   );
 }
 
+// ---------------------------------------------------------------- 仕事の行(2026-11-09)
+
+/** 仕事の状態の色。橙=止まっている、青=ユーザー待ち、緑=済み、他は通常の文字色。 */
+function jobColor(c: PluginTheme["colors"], state: string): string {
+  if (state === WINDOW_B_JOB_STATE.stalled) return c.statusWarning;
+  if (state === WINDOW_B_JOB_STATE.waiting) return c.accent;
+  if (state === WINDOW_B_JOB_STATE.done) return c.statusSuccess;
+  return c.foreground;
+}
+
+/** 行の枠。要確認(赤)→止まっている(橙)→既定 の順。入れ子の三項を避けてここに置く。 */
+function jobBorderColor(c: PluginTheme["colors"], urgent: boolean, stalled: boolean): string {
+  if (urgent) return c.statusDanger;
+  if (stalled) return c.statusWarning;
+  return c.border;
+}
+
+/** 担当スレの行。題が見出しと同じ(URLだけの指示でスレ題名を見出しにした場合)なら繰り返さない。 */
+function jobOwnerLine(job: WindowBJob): string | null {
+  const a = job.assigneeText || "";
+  if (!a) return "(担当未定)";
+  const bare = a.replace(/…/g, "");
+  return bare && job.title.startsWith(bare) ? null : a;
+}
+
+/**
+ * 1行=1つの仕事(依頼ID・担当スレ)。同じ子スレに振られた複数の指示は、押すと子として並ぶ。
+ * 指示の数だけ行が増えないので、一覧の行数が「動いている仕事」の数になる(2026-11-09 依頼)。
+ */
+function JobRow({ job, colors: c }: { job: WindowBJob; colors: PluginTheme["colors"] }) {
+  const [open, setOpen] = useState(false);
+  const toggleOpen = useCallback(() => setOpen((v) => !v), []);
+  const a11yState = useMemo(() => ({ expanded: open }), [open]);
+  const urgent = job.alert !== null && job.alert !== undefined;
+  const warn = job.warn !== null;
+  const stalled = job.state === WINDOW_B_JOB_STATE.stalled;
+  const accent = jobColor(c, job.state);
+  const countLabel = jobCountLabel(job);
+  const owner = jobOwnerLine(job);
+  const s = useMemo(
+    () => ({
+      card: {
+        backgroundColor: c.surface1,
+        borderColor: jobBorderColor(c, urgent, stalled),
+        borderLeftColor: accent,
+        borderWidth: urgent || stalled || warn ? 2 : 1,
+        borderLeftWidth: 4,
+        borderRadius: 8,
+        padding: 8,
+        gap: 3,
+      },
+      head: {
+        flexDirection: "row" as const,
+        justifyContent: "space-between" as const,
+        alignItems: "center" as const,
+        gap: 8,
+      },
+      badgeRow: { flexDirection: "row" as const, alignItems: "center" as const, gap: 6 },
+      badge: {
+        color: accent,
+        borderColor: accent,
+        borderWidth: 1,
+        borderRadius: 4,
+        paddingVertical: 1,
+        paddingHorizontal: 5,
+        fontSize: 11,
+        fontWeight: "700" as const,
+      },
+      count: { color: c.foregroundMuted, fontSize: 11 },
+      time: { color: c.foregroundMuted, fontSize: 12 },
+      title: Platform.select({
+        web: {
+          color: c.foreground,
+          fontSize: 14,
+          textWrap: "balance" as const,
+          lineBreak: "strict" as const,
+        },
+        default: { color: c.foreground, fontSize: 14 },
+      }),
+      meta: { color: c.foregroundMuted, fontSize: 12 },
+      alert: { color: c.statusDanger, fontSize: 12, fontWeight: "600" as const },
+      reason: { color: c.statusWarning, fontSize: 12 },
+      child: {
+        borderTopColor: c.border,
+        borderTopWidth: 1,
+        paddingTop: 5,
+        marginTop: 2,
+        gap: 2,
+      },
+      childHead: {
+        flexDirection: "row" as const,
+        justifyContent: "space-between" as const,
+        gap: 8,
+      },
+      childState: { color: c.foregroundMuted, fontSize: 11, fontWeight: "600" as const },
+      verbatim: { color: c.foregroundMuted, fontSize: 12 },
+    }),
+    [c, accent, urgent, warn, stalled],
+  );
+  return (
+    <Pressable
+      style={s.card}
+      testID={`windowb-job-${job.key}`}
+      accessibilityRole="button"
+      accessibilityState={a11yState}
+      onPress={toggleOpen}
+    >
+      <View style={s.head}>
+        <View style={s.badgeRow}>
+          <Text style={s.badge}>{job.stateText}</Text>
+          {countLabel ? <Text style={s.count}>{countLabel}</Text> : null}
+        </View>
+        <Text style={s.time}>{open ? (job.atText ?? "") : (job.lastText ?? job.atText ?? "")}</Text>
+      </View>
+      <Text style={s.title}>{joinTitleWords(job.title)}</Text>
+      {owner ? (
+        <Text style={s.meta} testID={`windowb-job-owner-${job.key}`}>
+          {keepAgoTogether(owner)}
+        </Text>
+      ) : null}
+      {open && stalled && job.stalledReason ? (
+        <Text style={s.reason}>{job.stalledReason}</Text>
+      ) : null}
+      {open && urgent ? (
+        <Text style={s.alert}>{job.alertReason || ALERT_TEXT[job.alert!] || "要確認"}</Text>
+      ) : null}
+      {open
+        ? job.children.map((ch) => (
+            <View key={ch.key} style={s.child} testID={`windowb-job-child-${ch.key}`}>
+              <View style={s.childHead}>
+                <Text style={s.childState}>{jobChildStateText(ch)}</Text>
+                <Text style={s.time}>{ch.atText ?? ""}</Text>
+              </View>
+              {ch.detail ? <Text style={s.meta}>{ch.detail}</Text> : null}
+              {ch.text ? (
+                <Text style={s.verbatim} selectable testID={`windowb-job-text-${ch.key}`}>
+                  {ch.text}
+                </Text>
+              ) : null}
+            </View>
+          ))
+        : null}
+    </Pressable>
+  );
+}
+
+/** 一覧の中身(仕事の行)。読み込み前・0件もここで面倒を見る。 */
+function JobListBody({
+  data,
+  error,
+  mode,
+  jobs,
+  rows,
+  colors: c,
+  now,
+}: {
+  data: WindowBInstructionsOutput | null;
+  error: string | null;
+  mode: ListMode;
+  jobs: WindowBJob[];
+  rows: WindowBInstruction[];
+  colors: PluginTheme["colors"];
+  now: number;
+}) {
+  const muted = useMemo(() => ({ color: c.foregroundMuted, fontSize: 12 }), [c]);
+  if (!data) {
+    return error ? null : <Text style={muted}>読み込み中…</Text>;
+  }
+  if (data.jobs) {
+    if (jobs.length === 0) {
+      return (
+        <Text style={muted} testID="windowb-jobs-empty">
+          {jobEmptyText(mode)}
+        </Text>
+      );
+    }
+    return (
+      <>
+        {jobs.map((job) => (
+          <JobRow key={job.key} job={job} colors={c} />
+        ))}
+      </>
+    );
+  }
+  if (rows.length === 0) {
+    return <Text style={muted}>{emptyText(mode)}</Text>;
+  }
+  return (
+    <>
+      {rows.map((item) => (
+        <Row key={item.key} item={item} colors={c} now={now} />
+      ))}
+    </>
+  );
+}
+
+/** 一覧の頭に出す注意書き(読めない・古い・隠した自動送信など)。 */
+function panelNotice(
+  data: WindowBInstructionsOutput | null,
+  error: string | null,
+  truncated: string | null,
+  style: { noticeBox: object; notice: object; error: object },
+): React.ReactElement | null {
+  if (error) {
+    return (
+      <Text style={style.error}>
+        いま読めません({error}){data ? "。下は前回読めた内容です" : ""}
+      </Text>
+    );
+  }
+  if (!data || data.notices.length === 0) return null;
+  // 技術的な説明をそのまま並べると一覧の頭が埋まるので、短い行に直して出す。
+  // 切り詰めの注記(灰色1行)と合わせて注意書き全体が2行に収まるよう、残り行数を渡す。
+  return (
+    <View style={style.noticeBox} testID="windowb-notices">
+      {noticeLines(data.notices, truncated ? 1 : NOTICE_MAX_LINES).map((line) => (
+        <Text key={line} style={style.notice}>
+          {line}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
 // ---------------------------------------------------------------- 一覧の面
 
 /**
@@ -296,6 +529,11 @@ export function WindowBInstructionsPanel({ theme }: { theme: PluginTheme }) {
   const rows = useMemo(() => visibleRows(data, mode), [data, mode]);
   const toggleMode = useCallback(() => setMode((m) => (m === "done" ? "active" : "done")), []);
   const doneCount = data ? data.items.filter((i) => i.kind === WINDOW_B_KIND.done).length : 0;
+  // 2026-11-09 から、一覧は「仕事(依頼ID・担当スレ)単位」。同じ仕事に振られた指示は1行に畳む。
+  // 古いサーバ(jobs を返さない)は従来どおり指示ごとの行を出す。
+  const hasJobs = !!data?.jobs;
+  const jobRows = useMemo(() => visibleJobs(data, mode), [data, mode]);
+  const jobDoneCount = data?.jobsDone ?? 0;
   const c = theme.colors;
   const s = useMemo(
     () => ({
@@ -336,28 +574,12 @@ export function WindowBInstructionsPanel({ theme }: { theme: PluginTheme }) {
   // 進めて見直す(引けている間は普通は出ない)。
   const stale = data ? staleNotice(data, now) : null;
   // PC幅は会話の上の帯が「指示 N件・赤N」を出しているので、件数はここで繰り返さない。
-  const headCount = headCountText(data, wide);
-  const truncated = data ? truncationNote(data, wide) : null;
-  let notice: React.ReactElement | null = null;
-  if (error) {
-    notice = (
-      <Text style={s.error}>
-        いま読めません({error}){data ? "。下は前回読めた内容です" : ""}
-      </Text>
-    );
-  } else if (data && data.notices.length > 0) {
-    // 技術的な説明をそのまま並べると一覧の頭が埋まるので、短い行に直して出す。
-    // 切り詰めの注記(灰色1行)と合わせて注意書き全体が2行に収まるよう、残り行数を渡す。
-    notice = (
-      <View style={s.noticeBox} testID="windowb-notices">
-        {noticeLines(data.notices, truncated ? 1 : NOTICE_MAX_LINES).map((line) => (
-          <Text key={line} style={s.notice}>
-            {line}
-          </Text>
-        ))}
-      </View>
-    );
-  }
+  // 仕事の行を出すときは、帯の「指示N件」とは別物なので、仕事の数(止まっている/ユーザー待ち/進行中)を出す。
+  const headCount = hasJobs ? jobCountText(data) : headCountText(data, wide);
+  let truncated: string | null = null;
+  if (data && hasJobs) truncated = jobTruncationNote(data, wide);
+  else if (data) truncated = truncationNote(data, wide);
+  const notice = panelNotice(data, error, truncated, s);
   const hiddenAuto = hiddenAutoText(data);
   const truncate = truncated ? <Text style={s.muted}>{truncated}</Text> : null;
   return (
@@ -385,7 +607,9 @@ export function WindowBInstructionsPanel({ theme }: { theme: PluginTheme }) {
           accessibilityRole="button"
           onPress={toggleMode}
         >
-          <Text style={s.toggleText}>{doneButtonText(mode, doneCount)}</Text>
+          <Text style={s.toggleText}>
+            {hasJobs ? jobDoneButtonText(mode, jobDoneCount) : doneButtonText(mode, doneCount)}
+          </Text>
         </Pressable>
         {hiddenAuto ? (
           <Text style={s.muted} testID="windowb-hidden-auto">
@@ -396,11 +620,15 @@ export function WindowBInstructionsPanel({ theme }: { theme: PluginTheme }) {
         {notice}
       </View>
       <ScrollView contentContainerStyle={s.list}>
-        {!data && !error ? <Text style={s.muted}>読み込み中…</Text> : null}
-        {data && rows.length === 0 ? <Text style={s.muted}>{emptyText(mode)}</Text> : null}
-        {rows.map((item) => (
-          <Row key={item.key} item={item} colors={c} now={now} />
-        ))}
+        <JobListBody
+          data={data}
+          error={error}
+          mode={mode}
+          jobs={jobRows}
+          rows={rows}
+          colors={c}
+          now={now}
+        />
       </ScrollView>
     </View>
   );

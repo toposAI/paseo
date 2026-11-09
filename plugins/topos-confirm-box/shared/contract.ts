@@ -846,6 +846,18 @@ export const WINDOW_B_KIND = {
   unknown: "届いたか不明",
 } as const;
 
+/**
+ * 仕事単位の行の状態(2026-11-09)。1行=1つの仕事(依頼ID・担当スレ)。
+ * 画面の並び(止まっている → ユーザー待ち → 進行中)と、済みの折りたたみに使う。
+ * 語を閉じた列挙にしないのは状態の語と同じ理由(知らない語は橙で出す)。
+ */
+export const WINDOW_B_JOB_STATE = {
+  stalled: "stalled",
+  waiting: "waiting",
+  working: "working",
+  done: "done",
+} as const;
+
 export const windowBInstructionsRpc = defineRpc({
   name: "topos.windowb.instructions",
   input: z.object({
@@ -909,6 +921,66 @@ export const windowBInstructionsRpc = defineRpc({
           .optional(),
       }),
     ),
+    /**
+     * 仕事単位の行(2026-11-09)。1行=1つの仕事(依頼ID・担当スレ)。同じ子スレに振られた複数の指示
+     * (あとから足した補足)は children に束ねる。古いサーバは欄ごと無い(画面は items を従来どおり出す)。
+     * 済み(state=done)は一覧の下に折りたたむ。
+     */
+    jobs: z
+      .array(
+        z.object({
+          key: z.string(),
+          /** stalled / waiting / working / done。知らない語は橙で出す。 */
+          state: z.string(),
+          /** 画面に出す状態の語(止まっている / ユーザー待ち / 進行中 / 済み)。 */
+          stateText: z.string(),
+          title: z.string(),
+          /** 先頭(親)の指示の時刻。古い台帳の行で欠けることがあるので任意。 */
+          at: z.number().optional(),
+          atText: z.string().optional(),
+          lastAt: z.number().optional(),
+          lastText: z.string().optional(),
+          stalled: z.boolean().optional(),
+          /** 止まっている理由(担当なし / 6時間以上動きが無い / 完了確認なし)。 */
+          stalledReason: z.string().optional(),
+          alert: z.enum(["no_reply", "unassigned"]).nullable(),
+          alertReason: z.string(),
+          warn: z.enum(["unledgered", "unposted"]).nullable(),
+          assignees: z.array(
+            z.object({
+              id: z.string(),
+              title: z.string(),
+              status: z.string().nullable().optional(),
+            }),
+          ),
+          assigneeText: z.string(),
+          /** この仕事に束ねた指示の数(1なら補足なし)。 */
+          count: z.number().int(),
+          /** 完了報告の成果コミットが main の祖先にあることを確かめたか。 */
+          doneVerified: z.boolean().optional(),
+          /** 束ねた指示(逐語)。押すと開く。 */
+          children: z.array(
+            z.object({
+              key: z.string(),
+              at: z.number().optional(),
+              atText: z.string().optional(),
+              text: z.string().optional(),
+              title: z.string(),
+              kind: z.string().optional(),
+              stage: z.string().optional(),
+              /** この指示1件の状態(止まっている / ユーザー待ち / 進行中 / 済み)。 */
+              jobState: z.string().optional(),
+              detail: z.string().optional(),
+              alert: z.enum(["no_reply", "unassigned"]).nullable().optional(),
+            }),
+          ),
+        }),
+      )
+      .optional(),
+    /** 仕事の件数と状態の内訳(済みは jobsDone)。 */
+    jobTotal: z.number().int().optional(),
+    jobCounts: z.record(z.string(), z.number()).optional(),
+    jobsDone: z.number().int().optional(),
     counts: z.record(z.string(), z.number()),
     alerts: z.number().int(),
     warns: z.number().int(),
