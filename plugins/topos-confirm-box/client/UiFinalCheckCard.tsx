@@ -29,8 +29,7 @@ import { captionToShow } from "../shared/card-title.js";
 import { useItemImageSources } from "./use-item-images.js";
 import { ZoomableImage } from "./ZoomableImage.js";
 import { clampShot, ShotCarousel, ShotNav, useShotSwipe } from "./ShotCarousel.js";
-import { batchCommentText, commentProgress } from "../shared/image-comments.js";
-import type { ImageComment } from "../shared/image-comments.js";
+import { commentProgress, flushSavedComments } from "../shared/image-comments.js";
 import { useImageComments } from "./use-image-comments.js";
 import type { ImageComments } from "./use-image-comments.js";
 import type { SavedComment } from "./ImageCommentDock.js";
@@ -68,37 +67,6 @@ function showsImages(currentId: string | null, item: { id: string; state: string
 /** 保存済みコメントを取りに行くのは、開いていて、まだOKしていないカードだけ。 */
 function loadsComments(currentId: string | null, item: { id: string; state: string }): boolean {
   return showsImages(currentId, item) && item.state !== "approved";
-}
-
-/**
- * サーバーに保存されたコメントを、その時点の値で1通にまとめて送る(空なら送るものが無いので成功扱い)。
- * 取れない・送れないときは false を返し、保存は消さずに残す(呼び出し側は閉じない)。送れたら送った分だけ消す。
- * 保存を正にするため、画面の写しではなく取り直した値を使う(別端末で書き直した分も入る)。
- */
-async function flushSavedComments(
-  fetchFresh: () => Promise<ImageComment[] | null>,
-  clearSent: (sent: readonly ImageComment[]) => Promise<boolean>,
-  send: ((text: string) => Promise<boolean>) | null,
-  labelOf: (index: number) => string,
-  /** 送信済みだが消し損ねた分の印(`index\0本文`)。次回は送らず、消し直すだけにする。 */
-  alreadySent: Set<string> = new Set(),
-): Promise<boolean> {
-  const fresh = await fetchFresh();
-  if (fresh === null) return false;
-  const keyOf = (c: ImageComment) => `${c.index}\u0000${c.text.trim()}`;
-  const toSend = fresh.filter((c) => !alreadySent.has(keyOf(c)));
-  const text = batchCommentText(toSend, labelOf);
-  if (text === null) {
-    // 送るものは無い。前回消し損ねた分があれば消し直す(失敗してもまた次回)。
-    const leftover = fresh;
-    if (leftover.length > 0 && (await clearSent(leftover))) alreadySent.clear();
-    return true;
-  }
-  if (!send || !(await send(text))) return false;
-  // 送れた。消し損ねたら送信済みの印を残し、次回同じ文を二度送らない(消し直しは次回また試す)。
-  if (!(await clearSent(fresh))) for (const c of toSend) alreadySent.add(keyOf(c));
-  else alreadySent.clear();
-  return true;
 }
 
 /** 完了(OK)ボタンを押せないか。まとめ送信中も押せない(押しても黙って何も起きない状態を作らない)。 */
@@ -254,8 +222,10 @@ function ImageViewer({
   // 書きかけの文は画像ごとに預かり、切り替えて戻っても復元する(Modal を閉じるまで保持)。
   const drafts = useRef(new Map<number, string>());
   const draftChange = useCallback(
-    (t: string) => {
-      drafts.current.set(index, t);
+    (t: string | undefined) => {
+      // 保存文と同じ(=手で書いていない)ものは預けない。
+      if (t === undefined) drafts.current.delete(index);
+      else drafts.current.set(index, t);
     },
     [index],
   );

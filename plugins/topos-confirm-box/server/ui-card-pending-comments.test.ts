@@ -64,7 +64,7 @@ test("まとめ送信はサーバーの保存を取り直して送り、送れ�
   const card = read("UiFinalCheckCard.tsx");
   const handler = block(card, "const flushPending = useCallback(", "const ok = useCallback");
   assert.match(handler, /flushSavedComments\(\s*refresh,\s*clearSent,/, "取り直しと消す操作を渡す");
-  const fn = block(card, "async function flushSavedComments(", "/** 完了(OK)ボタン");
+  const fn = readFileSync(path.join(clientDir, "..", "shared", "image-comments.ts"), "utf8");
   const fetchAt = fn.indexOf("fetchFresh()");
   const sendAt = fn.indexOf("send(text)");
   const clearAt = fn.indexOf("clearSent(fresh)");

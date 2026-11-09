@@ -84,12 +84,12 @@ export function useImageComments(
   );
   const drop = useCallback(async () => {
     try {
-      const r = await dropRpc({ itemId });
+      const r = await dropRpc({ itemId, sig });
       if (r.ok) setSaved(NONE);
       return r.ok;
     } catch {
       return false;
     }
-  }, [dropRpc, itemId]);
+  }, [dropRpc, itemId, sig]);
   return { saved, refresh, save, clearSent, drop };
 }

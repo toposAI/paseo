@@ -30,7 +30,7 @@ export const imageCommentsGetRpc = defineRpc({
 /** カードが完了/閉じたときにそのカードの保存を丸ごと消す(消せなくても完了は止めない)。 */
 export const imageCommentsDropRpc = defineRpc({
   name: "topos.confirmbox.imagecomments.drop",
-  input: z.object({ itemId: z.string() }),
+  input: z.object({ itemId: z.string(), sig: z.string().optional() }),
   output: z.object({ ok: z.boolean(), message: z.string().optional() }),
 });
 
@@ -89,4 +89,35 @@ export function batchCommentText(
   const ordered = orderedComments(comments);
   if (ordered.length === 0) return null;
   return ordered.map((c) => imageCommentText(labelOf(c.index), c.text)).join("\n\n");
+}
+
+/**
+ * サーバーに保存されたコメントを、その時点の値で1通にまとめて送る(空なら送るものが無いので成功扱い)。
+ * 取れない・送れないときは false を返し、保存は消さずに残す(呼び出し側は閉じない)。送れたら送った分だけ消す。
+ * 保存を正にするため、画面の写しではなく取り直した値を使う(別端末で書き直した分も入る)。
+ */
+export async function flushSavedComments(
+  fetchFresh: () => Promise<ImageComment[] | null>,
+  clearSent: (sent: readonly ImageComment[]) => Promise<boolean>,
+  send: ((text: string) => Promise<boolean>) | null,
+  labelOf: (index: number) => string,
+  /** 送信済みだが消し損ねた分の印(`index\0本文`)。次回は送らず、消し直すだけにする。 */
+  alreadySent: Set<string> = new Set(),
+): Promise<boolean> {
+  const fresh = await fetchFresh();
+  if (fresh === null) return false;
+  const keyOf = (c: ImageComment) => `${c.index}\u0000${c.text.trim()}`;
+  const toSend = fresh.filter((c) => !alreadySent.has(keyOf(c)));
+  const text = batchCommentText(toSend, labelOf);
+  if (text === null) {
+    // 送るものは無い。前回消し損ねた分があれば消し直す(失敗してもまた次回)。
+    const leftover = fresh;
+    if (leftover.length > 0 && (await clearSent(leftover))) alreadySent.clear();
+    return true;
+  }
+  if (!send || !(await send(text))) return false;
+  // 送れた。消し損ねたら送信済みの印を残し、次回同じ文を二度送らない(消し直しは次回また試す)。
+  if (!(await clearSent(fresh))) for (const c of toSend) alreadySent.add(keyOf(c));
+  else alreadySent.clear();
+  return true;
 }

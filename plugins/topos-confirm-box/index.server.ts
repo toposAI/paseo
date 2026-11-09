@@ -1148,7 +1148,7 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(imageCommentsDropRpc, async (input) => {
     try {
-      dropImageComments(resolveConfirmBoxDir(), input.itemId);
+      dropImageComments(resolveConfirmBoxDir(), input.itemId, input.sig);
       return { ok: true };
     } catch (error) {
       return { ok: false, message: `保存を消せません: ${(error as Error).message}` };

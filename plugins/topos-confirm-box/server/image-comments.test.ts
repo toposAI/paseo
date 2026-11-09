@@ -151,3 +151,64 @@ test("進み具合の1行", () => {
   assert.equal(commentProgress(0, 5), null);
   assert.equal(commentProgress(1, 0), null);
 });
+
+test("drop は画像構成の印が違う保存を残す", () => {
+  const d = tmp();
+  setImageComment(d, "c", 0, "A", { count: 2, sig: "s1" });
+  dropImageComments(d, "c", "s2");
+  assert.deepEqual(listImageComments(d, "c"), [{ index: 0, text: "A" }]);
+  dropImageComments(d, "c", "s1");
+  assert.deepEqual(listImageComments(d, "c"), []);
+});
+
+test("flushSavedComments: 消し損ねた後の再実行で同じ文を送らず、消し直す", async () => {
+  const { flushSavedComments } = await import("../shared/image-comments.js");
+  const fresh = [{ index: 0, text: "X" }];
+  const sent: string[] = [];
+  let clearOk = false;
+  const cleared: number[] = [];
+  const already = new Set<string>();
+  const run = () =>
+    flushSavedComments(
+      async () => fresh,
+      async (s) => {
+        cleared.push(s.length);
+        return clearOk;
+      },
+      async (t) => (sent.push(t), true),
+      (i) => `画像${i}`,
+      already,
+    );
+  assert.equal(await run(), true);
+  assert.equal(sent.length, 1);
+  clearOk = true;
+  assert.equal(await run(), true);
+  assert.equal(sent.length, 1, "同じ文を二度送らない");
+  assert.equal(cleared.length, 2, "消し直す");
+});
+
+test("flushSavedComments: 取れなければ失敗、空なら送らず成功", async () => {
+  const { flushSavedComments } = await import("../shared/image-comments.js");
+  let n = 0;
+  const send = async () => (n++, true);
+  const clear = async () => true;
+  assert.equal(
+    await flushSavedComments(
+      async () => null,
+      clear,
+      send,
+      () => "",
+    ),
+    false,
+  );
+  assert.equal(
+    await flushSavedComments(
+      async () => [],
+      clear,
+      send,
+      () => "",
+    ),
+    true,
+  );
+  assert.equal(n, 0);
+});

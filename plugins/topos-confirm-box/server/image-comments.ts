@@ -181,10 +181,11 @@ export function clearSentImageComments(
 }
 
 /** カードが完了/閉じたとき、そのカードの保存を丸ごと消す。 */
-export function dropImageComments(dir: string, itemId: string): void {
+export function dropImageComments(dir: string, itemId: string, sig?: string): void {
   const id = requireId(itemId);
   const store = readStore(dir);
-  if (!store[id]) return;
+  // 画像構成の印が違う保存(完了直後に別端末で組み直された分)は残す。
+  if (!store[id] || !matching(store[id], sig)) return;
   delete store[id];
   writeStore(dir, store);
 }
