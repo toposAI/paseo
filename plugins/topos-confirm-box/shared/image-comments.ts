@@ -23,14 +23,36 @@ const listOut = z.object({
 
 export const imageCommentsGetRpc = defineRpc({
   name: "topos.confirmbox.imagecomments.get",
-  input: z.object({ itemId: z.string() }),
+  input: z.object({ itemId: z.string(), sig: z.string().optional() }),
   output: listOut,
 });
+
+/** カードが完了/閉じたときにそのカードの保存を丸ごと消す(消せなくても完了は止めない)。 */
+export const imageCommentsDropRpc = defineRpc({
+  name: "topos.confirmbox.imagecomments.drop",
+  input: z.object({ itemId: z.string() }),
+  output: z.object({ ok: z.boolean(), message: z.string().optional() }),
+});
+
+/** 画像構成の印(枚数+各キャプション+種類)。保存の取り違え(画像の並びが変わった)の検知用。 */
+export function imageSetSignature(count: number, captions: readonly string[]): string {
+  const src = `${count}|${captions.join("\u0001")}`;
+  let h = 5381;
+  for (let i = 0; i < src.length; i++) h = ((h * 33) ^ src.charCodeAt(i)) >>> 0;
+  return `${count}:${h.toString(16)}`;
+}
 
 /** 1枚分を保存する。text が空(空白のみ含む)ならその画像の保存を消す。返すのは保存後の全件。 */
 export const imageCommentsSetRpc = defineRpc({
   name: "topos.confirmbox.imagecomments.set",
-  input: z.object({ itemId: z.string(), index: z.number().int().min(0), text: z.string() }),
+  input: z.object({
+    itemId: z.string(),
+    index: z.number().int().min(0),
+    text: z.string(),
+    /** そのカードの画像枚数(index の上限検証用)と画像構成の印。 */
+    count: z.number().int().min(1).optional(),
+    sig: z.string().optional(),
+  }),
   output: listOut,
 });
 
@@ -40,7 +62,11 @@ export const imageCommentsSetRpc = defineRpc({
  */
 export const imageCommentsClearRpc = defineRpc({
   name: "topos.confirmbox.imagecomments.clear",
-  input: z.object({ itemId: z.string(), sent: z.array(ImageCommentSchema) }),
+  input: z.object({
+    itemId: z.string(),
+    sent: z.array(ImageCommentSchema),
+    sig: z.string().optional(),
+  }),
   output: listOut,
 });
 

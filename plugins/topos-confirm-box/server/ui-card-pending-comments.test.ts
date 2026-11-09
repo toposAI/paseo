@@ -63,14 +63,15 @@ test("完了も溜めた画像コメントを先に送り、成功してから�
 test("まとめ送信はサーバーの保存を取り直して送り、送れた分だけ消す", () => {
   const card = read("UiFinalCheckCard.tsx");
   const handler = block(card, "const flushPending = useCallback(", "const ok = useCallback");
-  assert.match(handler, /flushSavedComments\(refresh, clearSent,/, "取り直しと消す操作を渡す");
+  assert.match(handler, /flushSavedComments\(\s*refresh,\s*clearSent,/, "取り直しと消す操作を渡す");
   const fn = block(card, "async function flushSavedComments(", "/** 完了(OK)ボタン");
   const fetchAt = fn.indexOf("fetchFresh()");
   const sendAt = fn.indexOf("send(text)");
   const clearAt = fn.indexOf("clearSent(fresh)");
   assert.ok(fetchAt >= 0 && sendAt > fetchAt && clearAt > sendAt, "取得 → 送信 → 消す の順");
   assert.match(fn, /fresh === null\) return false/, "取れなければ送らず失敗にする");
-  assert.match(fn, /text === null\) return true/, "保存が空なら送らず成功");
+  assert.match(fn, /text === null\) \{[\s\S]*?return true;/, "送るものが無ければ送らず成功");
+  assert.match(fn, /alreadySent\.add/, "消し損ねたら送信済みの印を残して二重送信しない");
   assert.doesNotMatch(card, /pendingByItem|prunePending|addPending/, "端末内の溜めを残さない");
 });
 
@@ -106,6 +107,6 @@ test("送れないときだけ「コメントを送らずに完了」の逃げ�
     "逃げ道のボタンが捨てて閉じる処理を呼ぶ",
   );
   const handler = block(card, "const discardAndDone = useCallback(", "const header = useCallback");
-  assert.match(handler, /clearSent\(comments\.saved\)/, "押したら保存を消す");
+  assert.match(handler, /void drop\(\)/, "押したら保存を消す");
   assert.match(handler, /onDone\(item\)/, "押したらカードを閉じる");
 });

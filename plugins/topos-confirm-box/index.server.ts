@@ -54,11 +54,13 @@ import {
 import { appendAck } from "./server/ack.js";
 import {
   imageCommentsClearRpc,
+  imageCommentsDropRpc,
   imageCommentsGetRpc,
   imageCommentsSetRpc,
 } from "./shared/image-comments.js";
 import {
   clearSentImageComments,
+  dropImageComments,
   listImageComments,
   setImageComment,
 } from "./server/image-comments.js";
@@ -1107,7 +1109,10 @@ export default function contribute(server: PluginServerContext) {
   // 画像ごとのコメントの保存(端末をまたいで同じものが見える。送信は「完了」でクライアントがまとめて行う)。
   server.handle(imageCommentsGetRpc, async (input) => {
     try {
-      return { ok: true, comments: listImageComments(resolveConfirmBoxDir(), input.itemId) };
+      return {
+        ok: true,
+        comments: listImageComments(resolveConfirmBoxDir(), input.itemId, input.sig),
+      };
     } catch (error) {
       return {
         ok: false,
@@ -1119,7 +1124,13 @@ export default function contribute(server: PluginServerContext) {
   server.handle(imageCommentsSetRpc, async (input) => {
     try {
       const dir = resolveConfirmBoxDir();
-      return { ok: true, comments: setImageComment(dir, input.itemId, input.index, input.text) };
+      return {
+        ok: true,
+        comments: setImageComment(dir, input.itemId, input.index, input.text, {
+          count: input.count,
+          sig: input.sig,
+        }),
+      };
     } catch (error) {
       return { ok: false, message: `保存できません: ${(error as Error).message}`, comments: [] };
     }
@@ -1127,9 +1138,20 @@ export default function contribute(server: PluginServerContext) {
   server.handle(imageCommentsClearRpc, async (input) => {
     try {
       const dir = resolveConfirmBoxDir();
-      return { ok: true, comments: clearSentImageComments(dir, input.itemId, input.sent) };
+      return {
+        ok: true,
+        comments: clearSentImageComments(dir, input.itemId, input.sent, input.sig),
+      };
     } catch (error) {
       return { ok: false, message: `保存を消せません: ${(error as Error).message}`, comments: [] };
+    }
+  });
+  server.handle(imageCommentsDropRpc, async (input) => {
+    try {
+      dropImageComments(resolveConfirmBoxDir(), input.itemId);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: `保存を消せません: ${(error as Error).message}` };
     }
   });
 

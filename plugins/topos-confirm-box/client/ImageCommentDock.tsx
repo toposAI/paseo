@@ -70,8 +70,11 @@ export function ImageCommentDock({
   testID,
   sentNotice,
   saved,
+  draft,
 }: {
   saved?: SavedComment;
+  /** 書きかけの預け先。initial は戻ってきたときの復元文、onChange は入力のたびに呼ぶ。 */
+  draft?: { initial?: string; onChange: (text: string) => void };
   /** どの画像へのコメントか(画像名)。文の先頭に付けて投函元へ伝える。 */
   label: string;
   colors: ImageCommentColors;
@@ -83,7 +86,12 @@ export function ImageCommentDock({
   /** 受け取れたときの文言。溜める呼び出し側(UI最終チェックの「完了」で送る)は言い換える。 */
   sentNotice?: string;
 }) {
-  const [text, setText] = useState(saved?.text ?? "");
+  const [text, setText] = useState(draft?.initial ?? saved?.text ?? "");
+  // 書きかけを親へ預ける(画像を切り替えて戻っても消えない)。
+  const draftChange = draft?.onChange;
+  useEffect(() => {
+    draftChange?.(text);
+  }, [text, draftChange]);
   const [notice, setNotice] = useState("");
   // 送れた知らせを警告色(赤系)で出さないための区別(2026-11-08 出口レビュー指摘5)。
   const [noticeOk, setNoticeOk] = useState(false);

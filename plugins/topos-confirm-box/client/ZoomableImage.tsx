@@ -57,17 +57,36 @@ export function isTouchDevice(): boolean {
   );
 }
 
-export function ZoomableImage({ uri, label }: { uri: string; label: string }) {
+export function ZoomableImage({
+  uri,
+  label,
+  onScale,
+}: {
+  uri: string;
+  label: string;
+  /** 拡大率が変わるたびに呼ぶ(親が拡大中は横スワイプでの画像切替を止めるため)。 */
+  onScale?: (scale: number) => void;
+}) {
   const source = useMemo(() => ({ uri }), [uri]);
   if (!isTouchDevice()) {
     return (
       <Image accessibilityLabel={label} source={source} style={NATIVE_STYLE} resizeMode="contain" />
     );
   }
-  return <WebZoomableImage uri={uri} label={label} />;
+  return <WebZoomableImage uri={uri} label={label} onScale={onScale} />;
 }
 
-function WebZoomableImage({ uri, label }: { uri: string; label: string }) {
+function WebZoomableImage({
+  uri,
+  label,
+  onScale,
+}: {
+  uri: string;
+  label: string;
+  onScale?: (scale: number) => void;
+}) {
+  const onScaleRef = useRef(onScale);
+  onScaleRef.current = onScale;
   const frameRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const tf = useRef<ZoomTransform>(IDENTITY);
@@ -82,6 +101,7 @@ function WebZoomableImage({ uri, label }: { uri: string; label: string }) {
     if (img) img.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.scale})`;
     const frame = frameRef.current;
     if (frame) frame.style.cursor = next.scale > 1 ? "grab" : "zoom-in";
+    onScaleRef.current?.(next.scale);
   }, []);
 
   const size = useCallback(() => {

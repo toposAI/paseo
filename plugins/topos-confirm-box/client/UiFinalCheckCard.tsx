@@ -80,14 +80,24 @@ async function flushSavedComments(
   clearSent: (sent: readonly ImageComment[]) => Promise<boolean>,
   send: ((text: string) => Promise<boolean>) | null,
   labelOf: (index: number) => string,
+  /** 送信済みだが消し損ねた分の印(`index\0本文`)。次回は送らず、消し直すだけにする。 */
+  alreadySent: Set<string> = new Set(),
 ): Promise<boolean> {
   const fresh = await fetchFresh();
   if (fresh === null) return false;
-  const text = batchCommentText(fresh, labelOf);
-  if (text === null) return true;
+  const keyOf = (c: ImageComment) => `${c.index}\u0000${c.text.trim()}`;
+  const toSend = fresh.filter((c) => !alreadySent.has(keyOf(c)));
+  const text = batchCommentText(toSend, labelOf);
+  if (text === null) {
+    // 送るものは無い。前回消し損ねた分があれば消し直す(失敗してもまた次回)。
+    const leftover = fresh;
+    if (leftover.length > 0 && (await clearSent(leftover))) alreadySent.clear();
+    return true;
+  }
   if (!send || !(await send(text))) return false;
-  // 送れた。消し損ねても送信は済んでいる(次に開いたとき残って見えるだけ)ので成功として進める。
-  await clearSent(fresh);
+  // 送れた。消し損ねたら送信済みの印を残し、次回同じ文を二度送らない(消し直しは次回また試す)。
+  if (!(await clearSent(fresh))) for (const c of toSend) alreadySent.add(keyOf(c));
+  else alreadySent.clear();
   return true;
 }
 
@@ -234,7 +244,25 @@ function ImageViewer({
     }),
     [],
   );
-  const handlers = useShotSwipe(onMove, source != null);
+  // 拡大中の横の動きはパンに使うので、画像の切替は等倍のときだけ受ける。
+  const scaleRef = useRef(1);
+  const onScale = useCallback((s: number) => {
+    scaleRef.current = s;
+  }, []);
+  const zoomedIn = useCallback(() => scaleRef.current > 1, []);
+  const handlers = useShotSwipe(onMove, source != null, zoomedIn);
+  // 書きかけの文は画像ごとに預かり、切り替えて戻っても復元する(Modal を閉じるまで保持)。
+  const drafts = useRef(new Map<number, string>());
+  const draftChange = useCallback(
+    (t: string) => {
+      drafts.current.set(index, t);
+    },
+    [index],
+  );
+  const draft = useMemo(
+    () => ({ initial: drafts.current.get(index), onChange: draftChange }),
+    [index, draftChange],
+  );
   return (
     <Modal visible={source != null} transparent animationType="fade" onRequestClose={onClose}>
       <View style={st.wrap}>
@@ -248,7 +276,7 @@ function ImageViewer({
           <ShotNav index={index} total={total} onMove={onMove} light />
         </View>
         <View style={st.body} {...handlers}>
-          {source ? <ZoomableImage uri={source.uri} label={label} /> : null}
+          {source ? <ZoomableImage uri={source.uri} label={label} onScale={onScale} /> : null}
         </View>
         {/* コメント欄は共通部品(どの画像ビューアでも必ず出す)。保存するだけでカードは閉じない・送らない(2026-11-09)。 */}
         <ImageCommentDock
@@ -257,6 +285,7 @@ function ImageViewer({
           colors={colors}
           send={send}
           saved={saved}
+          draft={draft}
           disabledReason={disabledReason}
           testID="ufc-image-composer"
         />
@@ -378,8 +407,10 @@ export function UiFinalCheckCard({
   const sendRef = useRef<((text: string) => Promise<boolean>) | null>(null);
   // 画像ごとのコメントはその場で送らず、サーバーへ保存して「完了」で1通にまとめる(2026-11-08 ユーザー指示、
   // 2026-11-09 に保存先を端末内の溜めからサーバーへ変更。iPhone と Mac のどちらから開いても同じものが見える)。
-  const comments = useImageComments(item.id, loadsComments(flow.current, item));
-  const { refresh, clearSent } = comments;
+  const comments = useImageComments(item, loadsComments(flow.current, item));
+  const { refresh, clearSent, drop } = comments;
+  // 送信済みなのに消し損ねた分(次回の二重送信を防ぐ)。
+  const sentButKept = useRef(new Set<string>());
   // まとめ送信中は「完了」の押し直しを無視する(二重送信を防ぐ)。
   const [flushing, setFlushing] = useState(false);
   const flushingRef = useRef(false);
@@ -398,8 +429,12 @@ export function UiFinalCheckCard({
     let sent = false;
     try {
       // 送るのはサーバーの値を取り直したもの。送れた分だけ消し、送信中に書き直された分は残す。
-      sent = await flushSavedComments(refresh, clearSent, sendRef.current, (i) =>
-        shotCaption(item, i),
+      sent = await flushSavedComments(
+        refresh,
+        clearSent,
+        sendRef.current,
+        (i) => shotCaption(item, i),
+        sentButKept.current,
       );
     } finally {
       flushingRef.current = false;
@@ -417,11 +452,13 @@ export function UiFinalCheckCard({
       // 溜めたコメントを取りこぼさないよう、OK でも先にまとめて送る。送れなければ OK にしない。
       if (!(await flushPending())) return;
       await onChoose(item, UFC_OK_ID);
+      // 完了した。保存の片付けは任意(失敗しても完了は止めない)。
+      void drop();
     } finally {
       okRef.current = false;
       setSending(false);
     }
-  }, [flushPending, item, onChoose]);
+  }, [flushPending, item, onChoose, drop]);
   // 「次へ」も同じ。送れなければ次へ進まず、エラーを出して溜めを残す。
   const next = useCallback(async () => {
     if (!(await flushPending())) return;
@@ -429,10 +466,10 @@ export function UiFinalCheckCard({
   }, [flushPending, onSkip]);
   // 送れない環境の逃げ道。押したらコメントを捨てて閉じる(黙って捨てないよう、失敗時だけ出す)。
   const discardAndDone = useCallback(() => {
-    void clearSent(comments.saved);
+    void drop();
     setFlushFailed(false);
     onDone(item);
-  }, [item, onDone, clearSent, comments.saved]);
+  }, [item, onDone, drop]);
   // 会話を開く(💬)か、畳んだカードを開いたら「その返事は見た」と台帳へ書く。
   // 画面に出ているだけでは既読にしない: 再読み込み・絞り込み切替で印が勝手に消えないため。
   const focusInput = useCallback(() => {
@@ -462,8 +499,9 @@ export function UiFinalCheckCard({
   const done = useCallback(async () => {
     // 送れなかったら閉じない(溜めた内容は残して、もう一度「完了」で送り直せる)。
     if (!(await flushPending())) return;
+    void drop();
     onDone(item);
-  }, [flushPending, onDone, item]);
+  }, [flushPending, onDone, item, drop]);
   const header = useCallback(() => onToggle(item.id), [onToggle, item.id]);
   const select = useCallback(() => {
     onSelect(item.id);

@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { batchCommentText, commentProgress, orderedComments } from "../shared/image-comments.js";
 import {
   clearSentImageComments,
+  dropImageComments,
   IMAGE_COMMENTS_FILE,
   listImageComments,
   setImageComment,
@@ -61,6 +62,57 @@ test("壊れたファイルは空として扱い、次の保存で作り直す",
   assert.deepEqual(listImageComments(d, "c"), []);
   setImageComment(d, "c", 0, "x");
   assert.deepEqual(listImageComments(d, "c"), [{ index: 0, text: "x" }]);
+});
+
+test("index は画像の枚数未満に限り、itemId は長さ上限がある", () => {
+  const d = tmp();
+  assert.throws(() => setImageComment(d, "c", 3, "x", { count: 3 }));
+  assert.deepEqual(setImageComment(d, "c", 2, "x", { count: 3 }), [{ index: 2, text: "x" }]);
+  assert.throws(() => setImageComment(d, "a".repeat(201), 0, "x"));
+  assert.throws(() => listImageComments(d, "a".repeat(201)));
+});
+
+test("完了したカードの保存は丸ごと消せる(他のカードは残る)", () => {
+  const d = tmp();
+  setImageComment(d, "c", 0, "A");
+  setImageComment(d, "other", 0, "B");
+  dropImageComments(d, "c");
+  assert.deepEqual(listImageComments(d, "c"), []);
+  assert.deepEqual(listImageComments(d, "other"), [{ index: 0, text: "B" }]);
+  dropImageComments(d, "none"); // 無くても落ちない
+});
+
+test("壊れたファイルは上書きの前に .corrupt-* へ退避する", () => {
+  const d = tmp();
+  fs.writeFileSync(path.join(d, IMAGE_COMMENTS_FILE), "{broken");
+  setImageComment(d, "c", 0, "x");
+  const moved = fs.readdirSync(d).filter((f) => f.startsWith(`${IMAGE_COMMENTS_FILE}.corrupt-`));
+  assert.equal(moved.length, 1);
+  assert.equal(fs.readFileSync(path.join(d, moved[0] as string), "utf8"), "{broken");
+});
+
+test("読みも書きも itemId の前後の空白を同じに扱う", () => {
+  const d = tmp();
+  setImageComment(d, " c ", 0, "x");
+  assert.deepEqual(listImageComments(d, "c"), [{ index: 0, text: "x" }]);
+  assert.deepEqual(listImageComments(d, "  c"), [{ index: 0, text: "x" }]);
+});
+
+test("__proto__ を itemId にしても辞書を汚さない", () => {
+  const d = tmp();
+  setImageComment(d, "__proto__", 0, "x");
+  assert.equal(({} as Record<string, unknown>).entries, undefined);
+  assert.deepEqual(listImageComments(d, "__proto__"), [{ index: 0, text: "x" }]);
+  assert.deepEqual(listImageComments(d, "other"), []);
+});
+
+test("画像構成の印が変わった保存は返さず、書くときに捨てる", () => {
+  const d = tmp();
+  setImageComment(d, "c", 0, "旧", { sig: "A" });
+  assert.deepEqual(listImageComments(d, "c", "A"), [{ index: 0, text: "旧" }]);
+  assert.deepEqual(listImageComments(d, "c", "B"), []);
+  assert.deepEqual(setImageComment(d, "c", 1, "新", { sig: "B" }), [{ index: 1, text: "新" }]);
+  assert.deepEqual(listImageComments(d, "c", "B"), [{ index: 1, text: "新" }]);
 });
 
 test("不正な入力は拒む", () => {
