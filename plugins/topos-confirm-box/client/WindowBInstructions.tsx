@@ -36,7 +36,6 @@ import {
   jobCountText,
   jobDoneButtonText,
   jobEmptyText,
-  jobTruncationNote,
   keepLastOnFailure,
   NOTICE_MAX_LINES,
   ownerLine,
@@ -306,6 +305,9 @@ function jobBorderColor(c: PluginTheme["colors"], urgent: boolean, stalled: bool
 function jobOwnerLine(job: WindowBJob): string | null {
   const a = job.assigneeText || "";
   if (!a) return "(担当未定)";
+  // 無題のスレはどれも同じ表示になり、行ごとの情報を何も足さない(2026-11-09 実画面で284行)。
+  // 制御用の短縮IDを出さない代わりの「無題のスレ」も、担当欄では省く。
+  if (a === "無題のスレ") return null;
   const bare = a.replace(/…/g, "");
   return bare && job.title.startsWith(bare) ? null : a;
 }
@@ -576,9 +578,8 @@ export function WindowBInstructionsPanel({ theme }: { theme: PluginTheme }) {
   // PC幅は会話の上の帯が「指示 N件・赤N」を出しているので、件数はここで繰り返さない。
   // 仕事の行を出すときは、帯の「指示N件」とは別物なので、仕事の数(止まっている/ユーザー待ち/進行中)を出す。
   const headCount = hasJobs ? jobCountText(data) : headCountText(data, wide);
-  let truncated: string | null = null;
-  if (data && hasJobs) truncated = jobTruncationNote(data, wide);
-  else if (data) truncated = truncationNote(data, wide);
+  // 仕事の行は limit で切らない(切ると「済み(n件)」の件数と行数が食い違う)ので、注記は従来の行だけ。
+  const truncated: string | null = data && !hasJobs ? truncationNote(data, wide) : null;
   const notice = panelNotice(data, error, truncated, s);
   const hiddenAuto = hiddenAutoText(data);
   const truncate = truncated ? <Text style={s.muted}>{truncated}</Text> : null;

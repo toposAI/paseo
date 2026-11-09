@@ -508,22 +508,6 @@ export function jobCountLabel(job: { count: number }): string | null {
   return job.count > 1 ? `指示${job.count}件` : null;
 }
 
-/**
- * 仕事の一覧を上限で切っているときの注記。件数は**仕事の数**(指示の数ではない)で数える
- * (古い `truncationNote` は指示の数なので、仕事の行を出すときはこちらを使う)。
- */
-export function jobTruncationNote(
-  data: WindowBInstructionsOutput,
-  omitTotal = false,
-): string | null {
-  if (!data.jobs) return null;
-  const total = data.jobTotal ?? data.jobs.length;
-  if (total <= data.jobs.length) return null;
-  return omitTotal
-    ? `上位${data.jobs.length}件を表示`
-    : `全${total}件中 上位${data.jobs.length}件を表示`;
-}
-
 /** 子の状態の語(古いサーバは jobState が無いので状態の語で出す)。 */
 export function jobChildStateText(child: {
   jobState?: string;

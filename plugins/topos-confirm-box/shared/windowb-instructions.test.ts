@@ -9,7 +9,6 @@ import {
   jobDoneButtonText,
   jobEmptyText,
   jobStateRank,
-  jobTruncationNote,
   visibleJobs,
 } from "./windowb-instructions.js";
 
@@ -123,14 +122,6 @@ test("済みの折りたたみボタンは件数つき、開いたら一覧に�
 test("指示の数は2件以上のときだけ出す", () => {
   assert.equal(jobCountLabel({ count: 1 }), null);
   assert.equal(jobCountLabel({ count: 2 }), "指示2件");
-});
-
-test("仕事の切り詰めは仕事の数で数える", () => {
-  const d = data([job("a", WINDOW_B_JOB_STATE.working)], { jobTotal: 12 });
-  assert.equal(jobTruncationNote(d), "全12件中 上位1件を表示");
-  assert.equal(jobTruncationNote(d, true), "上位1件を表示");
-  const whole = data([job("a", WINDOW_B_JOB_STATE.working)], { jobTotal: 1 });
-  assert.equal(jobTruncationNote(whole), null);
 });
 
 test("子の状態は状態の語→段階名→種別の順に出す", () => {
