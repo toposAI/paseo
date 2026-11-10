@@ -25,8 +25,12 @@ const DEFAULT_CLI_DIR = path.join(os.homedir(), "repos", "ToposAI-Mini-Project")
  * 遅いときは前回の内容が出たまま待つ)。
  */
 const CLI_TIMEOUT_MS = 30_000;
-/** 30秒毎の自動更新と手動の再読み込みが重ならないよう、短い間は同じ結果を返す。 */
-const CACHE_MS = 8_000;
+/**
+ * 30秒毎の自動更新と手動の再読み込みが重ならないよう、短い間は同じ結果を返す。
+ * 画面は30秒ごとにしか聞かないので、8秒では毎回作り直していた。35秒に伸ばして
+ * 定常時の実行をほぼ1回/30秒にする(手動の再読み込みも35秒までは同じ内容)。
+ */
+const CACHE_MS = 35_000;
 
 export type WindowBRunner = (limit: number) => Promise<WindowBInstructionsOutput>;
 

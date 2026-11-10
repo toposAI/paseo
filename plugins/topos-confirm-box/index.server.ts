@@ -467,10 +467,26 @@ export default function contribute(server: PluginServerContext) {
     };
   }
 
-  server.handle(confirmBoxListRpc, async (_input, ctx) => {
+  type CollectResult = Awaited<ReturnType<typeof collect>>;
+  /**
+   * `collect` の使い回し(5秒)。一覧・件数・ack が別々に呼ぶので、同じ組み立てを何度も走らせていた
+   * (実測: 一覧+件数+ack で4回)。ack など書き込みの後は必ず捨てる。
+   */
+  const COLLECT_TTL_MS = 5_000;
+  let collectCache: { dir: string; at: number; value: CollectResult } | null = null;
+  const invalidateCollect = (): void => {
+    collectCache = null;
+  };
+
+  async function collectCached(ctx: Parameters<typeof collect>[0]): Promise<CollectResult> {
+    const dir = resolveConfirmBoxDir();
+    const now = Date.now();
+    if (collectCache && collectCache.dir === dir && now - collectCache.at < COLLECT_TTL_MS) {
+      return collectCache.value;
+    }
     const out = await collect(ctx);
-    // 画像の本体は載せない(枚数・種類だけ)。画面に出るカードの分だけ confirmBoxImageRpc で取る。
-    return {
+    // 画像の本体は控えにも載せない(メモリに base64 を抱えない)。画面へ出すのも枚数・種類だけ。
+    const value: CollectResult = {
       ...out,
       items: out.items.map((it) =>
         it.images
@@ -479,6 +495,21 @@ export default function contribute(server: PluginServerContext) {
             })
           : it,
       ),
+    };
+    collectCache = { dir, at: now, value };
+    return value;
+  }
+
+  server.handle(confirmBoxListRpc, async (_input, ctx) => {
+    const out = await collectCached(ctx);
+    // 画面が読まない欄は返さない(転送量を減らす)。サーバ側の控えには残っているので ack はそのまま使える。
+    // 画面が使う欄(subject/summary/background/threadId/onHold 等)は落とさない。
+    return {
+      ...out,
+      items: out.items.map((it) => {
+        const { threadCandidates: _tc, answerLabel: _al, memberIds: _mi, ...rest } = it;
+        return rest;
+      }),
     };
   });
 
@@ -812,7 +843,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(confirmBoxCountRpc, async (input, ctx) => {
     // 再起動直後(判断カードの行がまだ無い)でも自動出題を始める。2回目以降は何もしない。
     ensureAutoAsk(ctx.paseo);
-    const { items, sources, generatedAt } = await collect(ctx);
+    const { items, sources, generatedAt } = await collectCached(ctx);
     // 数え方の SSOT は `countJudgmentCounted`。判断窓口の counts.open(N)と同じ対象に揃えるため、
     // Vault 判断ノート由来の項目と permit のうち state が new だけを数え、材料待ち・承認済み・既読と
     // ノートを持たない古い箱の判断行(答え先が無い行)は数えない。通知だけの項目も数えない。
@@ -891,13 +922,12 @@ export default function contribute(server: PluginServerContext) {
   server.handle(confirmBoxAckRpc, async (input, ctx) => {
     try {
       const dir = resolveConfirmBoxDir();
-      const reject = ackReject(
-        (await collect(ctx)).items.find((i) => i.id === input.id),
-        input.action,
-      );
+      const items = (await collectCached(ctx)).items;
+      const target = items.find((i) => i.id === input.id);
+      const reject = ackReject(target, input.action);
       if (reject) return { ok: false, message: reject };
-      const target = (await collect(ctx)).items.find((i) => i.id === input.id);
       for (const id of target?.memberIds ?? [input.id]) appendAck(dir, id, input.action);
+      invalidateCollect();
       return {
         ok: true,
         message: input.action === "approve" ? "確認しました" : "既読にしました",
@@ -915,6 +945,7 @@ export default function contribute(server: PluginServerContext) {
       const { items } = readConfirmBox(dir);
       const unread = items.filter((i) => isNotificationItem(i) && i.state === "new");
       for (const item of unread) appendAck(dir, item.id, "read");
+      invalidateCollect();
       return { ok: true, message: `通知 ${unread.length}件を既読にしました` };
     } catch (error) {
       return { ok: false, message: `記録できません: ${(error as Error).message}` };
@@ -962,6 +993,7 @@ export default function contribute(server: PluginServerContext) {
         // 箱側の行(画像つき・UFC)で答えたときは、claim しているノートも閉じる(open のまま残さない)
         noteNote = answerClaimingNoteForBoxRow(input.key, input.chosen, input.reason, reject);
       }
+      invalidateCollect();
       try {
         appendDecision(resolveConfirmBoxDir(), {
           key: input.key,
@@ -1013,6 +1045,7 @@ export default function contribute(server: PluginServerContext) {
         await ctx.paseo.agents
           .ref(input.agentId)
           .respondToPermission({ requestId: input.requestId, response: built.response });
+        invalidateCollect();
         return { ok: true, message: "回答を送りました" };
       }
 
@@ -1029,6 +1062,7 @@ export default function contribute(server: PluginServerContext) {
       await ctx.paseo.agents
         .ref(input.agentId)
         .respondToPermission({ requestId: input.requestId, response });
+      invalidateCollect();
       return { ok: true, message: `応答しました(${response.behavior})` };
     } catch (error) {
       // 上流の失敗は理由が読み取りにくい(例: opencode v2 の複数選択は配列を要求する)。

@@ -92,9 +92,48 @@ function readRows(dir: string, file: string): Record<string, unknown>[] {
   return out;
 }
 
+/**
+ * イベント列の読み取りキャッシュ(ファイル名・大きさ・mtime が同じなら前回の行を使い回す)。
+ *
+ * `boxRows` は確認箱の一覧・件数・ack のたびに全イベントファイルを読み直していた(実測 145ms/回)。
+ * 追記は必ず大きさを変えるので、追記を見落とすことはない。返す配列は呼び手が書き換えない前提
+ * (現在の呼び出しは読み取りだけ)。mtime が同じで大きさも同じ追記は原理的に起きない(1行が必ず増える)。
+ */
+const boxRowsCache: { dir: string; key: string; rows: Record<string, unknown>[] } = {
+  dir: "",
+  key: "",
+  rows: [],
+};
+
+/** テスト・退避用。次の `boxRows` で必ず読み直す。 */
+export function resetBoxRowsCache(): void {
+  boxRowsCache.dir = "";
+  boxRowsCache.key = "";
+  boxRowsCache.rows = [];
+}
+
+function rowsCacheKey(dir: string, names: string[]): string {
+  const parts: string[] = [];
+  for (const name of names) {
+    try {
+      const st = fs.statSync(path.join(dir, name));
+      parts.push(`${name}:${st.size}:${st.mtimeMs}`);
+    } catch {
+      parts.push(`${name}:?`); // 消えた・読めない → 鍵を変えて読み直させる
+    }
+  }
+  return parts.join("|");
+}
+
 export function boxRows(dir: string): Record<string, unknown>[] {
+  const names = eventFiles(dir);
+  const key = rowsCacheKey(dir, names);
+  if (boxRowsCache.dir === dir && boxRowsCache.key === key) return boxRowsCache.rows;
   const rows: Record<string, unknown>[] = [];
-  for (const name of eventFiles(dir)) rows.push(...readRows(dir, name));
+  for (const name of names) rows.push(...readRows(dir, name));
+  boxRowsCache.dir = dir;
+  boxRowsCache.key = key;
+  boxRowsCache.rows = rows;
   return rows;
 }
 
