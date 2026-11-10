@@ -357,6 +357,8 @@ function JobRow({ job, colors: c }: { job: WindowBJob; colors: PluginTheme["colo
       },
       count: { color: c.foregroundMuted, fontSize: 11 },
       time: { color: c.foregroundMuted, fontSize: 12 },
+      // 1時間を超えた進行中の行は、時刻と経過を警告色にする(2026-11-10 ユーザー「1時間超えてるのいっぱいある」)。
+      timeOverdue: { color: c.statusWarning, fontSize: 12, fontWeight: "600" as const },
       title: Platform.select({
         web: {
           color: c.foreground,
@@ -399,9 +401,19 @@ function JobRow({ job, colors: c }: { job: WindowBJob; colors: PluginTheme["colo
           <Text style={s.badge}>{job.stateText}</Text>
           {countLabel ? <Text style={s.count}>{countLabel}</Text> : null}
         </View>
-        <Text style={s.time}>{open ? (job.atText ?? "") : (job.lastText ?? job.atText ?? "")}</Text>
+        {/* 時刻は「指示した時刻」。更新の時刻は出さない(2026-11-10 ユーザー「指示をした時間を表示してよ」)。 */}
+        <Text style={job.overdue ? s.timeOverdue : s.time}>
+          {job.atText ?? ""}
+          {job.elapsedText ? `・${job.elapsedText}経過` : ""}
+        </Text>
       </View>
       <Text style={s.title}>{joinTitleWords(job.title)}</Text>
+      {/* 1時間を超えた進行中の行は、閉じていても遅れの理由と見込みを出す(2026-11-10 窓口 Opus の判断3)。 */}
+      {job.overdue && job.delayText ? (
+        <Text style={s.reason} testID={`windowb-job-delay-${job.key}`}>
+          {job.delayText}
+        </Text>
+      ) : null}
       {owner ? (
         <Text style={s.meta} testID={`windowb-job-owner-${job.key}`}>
           {keepAgoTogether(owner)}

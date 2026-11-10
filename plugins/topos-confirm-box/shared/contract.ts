@@ -943,6 +943,12 @@ export const windowBInstructionsRpc = defineRpc({
           stalled: z.boolean().optional(),
           /** 止まっている理由(担当なし / 6時間以上動きが無い / 完了確認なし)。 */
           stalledReason: z.string().optional(),
+          /** 指示からの経過(「1時間5分」)。進行中・止まっている行だけ入る(2026-11-10)。 */
+          elapsedText: z.string().optional(),
+          /** 指示(宣言した見込みがあればその見込み)から1時間を超えて進行中か。 */
+          overdue: z.boolean().optional(),
+          /** 1時間を超えた行に添える「遅れの理由1行と見込み」。 */
+          delayText: z.string().optional(),
           alert: z.enum(["no_reply", "unassigned"]).nullable(),
           alertReason: z.string(),
           warn: z.enum(["unledgered", "unposted"]).nullable(),
