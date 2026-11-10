@@ -12,6 +12,7 @@ import {
   type WindowBInstruction,
   type WindowBInstructionsOutput,
 } from "./contract.js";
+import { openJobCount } from "./windowb-band.js";
 
 /** 窓口(旧窓口B。2026-11-05 の入れ替えで B.id が変わった)のスレID。ここを見て「窓口Bの画面か」を決め、窓口Bの画面でだけ指示一覧を自動で出す。 */
 export const WINDOW_B_AGENT_ID = "c153ffd0-7509-4e21-adb2-86ef22f10c82";
@@ -36,7 +37,7 @@ export function keepLastOnFailure(
 /** 見出しに出す短い要約。「N件」だけだと赤の有無を読むのに一覧を目で数えることになる。 */
 export function summarize(data: WindowBInstructionsOutput | null): string {
   if (!data) return "読み込めていません";
-  const parts = [`${data.total}件`];
+  const parts = [`${openJobCount(data)}件`];
   if (data.alerts > 0) parts.push(`赤 ${data.alerts}`);
   if (data.warns > 0) parts.push(`未登録 ${data.warns}`);
   return parts.join(" / ");
@@ -64,7 +65,7 @@ export function headCountText(
   if (!data) return summarize(null);
   if (wide) return summarizeExtras(data);
   const parts: string[] = [];
-  if (truncationNote(data) === null) parts.push(`${data.total}件`);
+  if (truncationNote(data) === null) parts.push(`${openJobCount(data)}件`);
   if (data.alerts > 0) parts.push(`赤 ${data.alerts}`);
   if (data.warns > 0) parts.push(`未登録 ${data.warns}`);
   return parts.length > 0 ? parts.join(" / ") : null;
