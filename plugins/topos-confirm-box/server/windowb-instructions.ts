@@ -19,7 +19,12 @@ import type { WindowBInstructionsOutput } from "../shared/contract.js";
 
 const DEFAULT_PYTHON = "/Library/Developer/CommandLineTools/usr/bin/python3";
 const DEFAULT_CLI_DIR = path.join(os.homedir(), "repos", "ToposAI-Mini-Project");
-const CLI_TIMEOUT_MS = 10_000;
+/**
+ * 打ち切るまでの時間。中で `paseo ls --json` を呼ぶので、負荷が高いと数秒かかる。
+ * 10秒だと SIGKILL されて「一覧が読めない」になっていたため30秒にした(画面は8秒キャッシュなので
+ * 遅いときは前回の内容が出たまま待つ)。
+ */
+const CLI_TIMEOUT_MS = 30_000;
 /** 30秒毎の自動更新と手動の再読み込みが重ならないよう、短い間は同じ結果を返す。 */
 const CACHE_MS = 8_000;
 
@@ -60,6 +65,13 @@ export function resolveWindowBRunner(env: NodeJS.ProcessEnv = process.env): Wind
         },
         (error, stdout) => {
           if (error) {
+            // 打ち切り(時間切れ)は execFile が killSignal(SIGKILL)で落としたときだけ。
+            // 素の `Command failed: ...` のままだと画面が「いま読めません(Command failed: ...)」に
+            // なって何が起きたか分からないので、時間切れだと分かる文に差し替える。
+            if (error.killed || error.signal === "SIGKILL" || error.signal === "SIGTERM") {
+              reject(new Error(`時間切れ(${CLI_TIMEOUT_MS / 1000}秒)`));
+              return;
+            }
             reject(error);
             return;
           }
