@@ -12,6 +12,8 @@ import type { LayoutChangeEvent } from "react-native";
 import { ImageLightbox } from "./ImageLightbox.js";
 import { CardShot, CardTitle } from "./CardShot.js";
 import { captionToShow } from "../shared/card-title.js";
+import { optionDisabledByAck } from "../shared/option-ack.js";
+import type { OptionAckLike } from "../shared/option-ack.js";
 import { joinTitleWords } from "../shared/windowb-instructions.js";
 import { useItemImageSources } from "./use-item-images.js";
 import { useHosts, useRpc, type PluginHostProps } from "@getpaseo/plugin/client";
@@ -99,9 +101,8 @@ const REFRESH_MS = 30_000;
 const ACK_VISIBLE_MS = 450;
 
 /** 押した直後の「受け取りました」の状態。sending=送信中 / ok=受け取った / failed=送れなかった。 */
-interface AckState {
+interface AckState extends OptionAckLike {
   label: string;
-  status: "sending" | "ok" | "failed";
 }
 
 /** 受け取り表示の文言。失敗だけは残して押し直させる(黙って消えない)。 */
@@ -383,6 +384,17 @@ export function ConfirmBoxView({
         gap: touch ? 8 : 6,
       },
       plainBlock: { gap: 6 },
+      // 選択肢の説明行そのものを押せるようにする(2026-11-10 指摘「カードのCが押せない」)。
+      // 記号チップだけが的だと、読んでいる行を押して無反応になる。ふだんの見た目は今までと同じ
+      // (押下中に敷く背景のための余白は、同じぶんの負のマージンで相殺する)。
+      plainRow: {
+        borderRadius: 6,
+        paddingVertical: 2,
+        paddingHorizontal: 4,
+        marginVertical: -2,
+        marginHorizontal: -4,
+      },
+      plainRowPressed: { backgroundColor: c.surface2 },
       // 添付画像は1枚ずつ縦に大きく出す(2026-11-06 ユーザー指示「UI確認は1画像1カード」)。
       // 96px の小さなサムネイルでは、暗い画面のスクショが黒い四角に見えて中身が分からない、という指摘への対応。
       imageRow: {
@@ -500,6 +512,14 @@ export function ConfirmBoxView({
       },
       btnText: { color: c.foreground, fontSize: 13 },
       btnRecText: { color: c.accentForeground, fontSize: 13 },
+      // 記号だけのチップ(選択肢 a/b/c)は小型で押しにくい(実測 35×44)。タッチ幅では 44×44 以上にする。
+      // permit の文言ボタン(許可/拒否)には当てない(文言で幅が足りている)。
+      optionChip: {
+        minWidth: touch ? 44 : 0,
+        minHeight: touch ? 44 : 0,
+        alignItems: "center" as const,
+        justifyContent: "center" as const,
+      },
       warn: { color: c.statusWarning, fontSize: 12 },
       // 押した直後の「受け取りました」。押せたことが一目で分かるよう、本文より目立たせる。
       ack: { color: c.accent, fontSize: 13, fontWeight: "600" as const },
@@ -1566,9 +1586,11 @@ function OptionButton({
   const rec = option.id === item.recommended;
   const base = rec ? styles.btnRec : styles.btn;
   const baseText = rec ? styles.btnRecText : styles.btnText;
+  // 記号チップだけを指で押せる大きさ(タッチ幅は 44×44)に広げる。permit の文言ボタンはそのまま。
+  const box = symbol ? StyleSheet.flatten([base, styles.optionChip]) : base;
   const press = useCallback(() => void onChoose(item, option.id), [onChoose, item, option.id]);
   // 押せないことが見た目でも分かるようにする(押した直後の「受け取りました」の間だけ薄くする)。
-  const btnStyle = disabled ? StyleSheet.flatten([base, styles.off]) : base;
+  const btnStyle = disabled ? StyleSheet.flatten([box, styles.off]) : box;
   const textStyle = disabled ? StyleSheet.flatten([baseText, styles.off]) : baseText;
   return (
     <Pressable
@@ -1582,6 +1604,57 @@ function OptionButton({
         {/* 語の途中で折らない(2026-11-07 指摘「(推／奨)」)。題と同じ joinTitleWords を使う。
             「(推奨)」も語の途中で折れないよう、印を付けてから joinTitleWords に渡す。 */}
         {symbol ?? joinTitleWords(withRecommended(option.label, rec))}
+      </Text>
+    </Pressable>
+  );
+}
+
+/**
+ * 選択肢の説明行そのものを押せるようにする(2026-11-10 指摘「カードのCが押せない」)。
+ * 記号チップは 35×44 しかなく、読んでいる説明の行(「c 案C: …」)を押すと無反応だった。
+ * 行全体を第二の的にする。ふだんの見た目は変えず、押下中だけ薄い背景を敷く。
+ * `accessibilityLabel` は付けない(チップ側の「c: …」と重複し、既存の自動操作の掴み先が曖昧になる)。
+ */
+function PlainOptionRow({
+  item,
+  option,
+  symbol,
+  styles,
+  disabled,
+  onChoose,
+}: {
+  item: ConfirmBoxItem;
+  option: ConfirmBoxItem["options"][number];
+  /** 行の先頭に出す記号(a b c / 1 2 3)。 */
+  symbol: string;
+  styles: Styles;
+  /** 受け取り表示の間は押せなくする。 */
+  disabled?: boolean;
+  onChoose: (item: ConfirmBoxItem, optionId: string) => Promise<void>;
+}) {
+  const rec = option.id === item.recommended;
+  const press = useCallback(() => void onChoose(item, option.id), [onChoose, item, option.id]);
+  const rowStyle = useCallback(
+    ({ pressed }: { pressed: boolean }) => {
+      if (disabled) return StyleSheet.flatten([styles.plainRow, styles.off]);
+      return pressed
+        ? StyleSheet.flatten([styles.plainRow, styles.plainRowPressed])
+        : styles.plainRow;
+    },
+    [styles, disabled],
+  );
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      style={rowStyle}
+      onPress={press}
+      testID={`option-row-${option.id}`}
+    >
+      <Text style={styles.text}>
+        <Text style={styles.plainSymbol}>{symbol}</Text>
+        {"  "}
+        {joinTitleWords(withRecommended(option.label, rec))}
       </Text>
     </Pressable>
   );
@@ -1619,16 +1692,17 @@ function PlainOptions({
   }
   return (
     <View style={styles.plainBlock}>
-      {item.options.map((o, i) => {
-        const rec = o.id === item.recommended;
-        return (
-          <Text key={o.id} style={styles.text}>
-            <Text style={styles.plainSymbol}>{optionSymbol(o, i)}</Text>
-            {"  "}
-            {joinTitleWords(withRecommended(o.label, rec))}
-          </Text>
-        );
-      })}
+      {item.options.map((o, i) => (
+        <PlainOptionRow
+          key={o.id}
+          item={item}
+          option={o}
+          symbol={optionSymbol(o, i)}
+          styles={styles}
+          disabled={disabled}
+          onChoose={onChoose}
+        />
+      ))}
       <View style={styles.row}>
         {item.options.map((o, i) => (
           <OptionButton
@@ -1738,8 +1812,8 @@ function ItemCard({
 }) {
   const [bgOpen, setBgOpen] = useState(false);
   // 送信中・受け取り済みの間だけ押せなくする。失敗表示のあとは押し直せるよう戻す
-  // (「送れませんでした・もう一度」と言いながら押せない、を防ぐ)。
-  const busy = ack !== undefined && ack.status !== "failed";
+  // (「送れませんでした・もう一度」と言いながら押せない、を防ぐ)。判定は shared 側に切り出して単体テストで固定。
+  const busy = optionDisabledByAck(ack);
   const footBtnStyle = busy ? StyleSheet.flatten([styles.footBtn, styles.off]) : styles.footBtn;
   const [zoom, setZoom] = useState<number | null>(null);
   const closeZoom = useCallback(() => setZoom(null), []);
