@@ -131,6 +131,36 @@ describe("loadAppSettingsFromStorage", () => {
     expect((await loadAppSettingsFromStorage(deps)).sendBehavior).toBe("interrupt");
   });
 
+  it("does not write a stale tab's usage pins over the pins stored since", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ usage: { pins: null } }),
+      }),
+    });
+    const staleTab = new QueryClient();
+    await saveAppSettings({ queryClient: staleTab, updates: {}, deps });
+
+    // Another tab pins Claude only.
+    await saveAppSettings({
+      queryClient: new QueryClient(),
+      updates: (current) => ({
+        usage: { ...current.usage, pins: [{ sourceId: "claude", windowId: "five-hour" }] },
+      }),
+      deps,
+    });
+
+    // The stale tab saves last-good numbers only; its old `pins: null` must not win.
+    await saveAppSettings({
+      queryClient: staleTab,
+      updates: (current) => ({ usage: { ...current.usage, serverId: "host-1" } }),
+      deps,
+    });
+
+    const result = await loadAppSettingsFromStorage(deps);
+    expect(result.usage.pins).toEqual([{ sourceId: "claude", windowId: "five-hour" }]);
+    expect(result.usage.serverId).toBe("host-1");
+  });
+
   it("defaults theme to auto when storage is empty", async () => {
     const deps = makeDeps();
 

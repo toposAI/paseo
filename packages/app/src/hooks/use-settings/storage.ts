@@ -388,13 +388,41 @@ export async function saveAppSettings(input: {
   const current = normalizeAppSettings(storedCurrent);
   const updates = typeof input.updates === "function" ? input.updates(current) : input.updates;
   const next = { ...current, ...updates };
+  // The cache is set before any await so concurrent functional updates still stack.
   input.queryClient.setQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY, next);
-  await writeAppSettings(
-    input.deps.storage,
+  const stored =
     (await readSettingsObject(input.deps.storage, APP_SETTINGS_KEY)) ??
-      StoredAppSettingsSchema.parse({}),
-    next,
-  );
+    StoredAppSettingsSchema.parse({});
+  const usage = keepUntouchedUsageFields(stored.usage, current.usage, next.usage);
+  const written = { ...next, usage };
+  if (JSON.stringify(usage) !== JSON.stringify(next.usage)) {
+    input.queryClient.setQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY, (cached) =>
+      cached ? { ...cached, usage } : written,
+    );
+  }
+  await writeAppSettings(input.deps.storage, stored, written);
+}
+
+/**
+ * A tab that never touched a usage field must not write its old copy over a newer one: the usage
+ * display saves last-good numbers on every poll, and a tab left open from before the user pinned
+ * Claude only would otherwise put `pins: null` (every provider) back. Fields this save changed win;
+ * the rest follow what is stored.
+ */
+function keepUntouchedUsageFields(
+  stored: AppSettings["usage"],
+  before: AppSettings["usage"],
+  after: AppSettings["usage"],
+): AppSettings["usage"] {
+  const changed = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify(b);
+  const order = changed(before.order, after.order) ? after.order : stored.order;
+  return {
+    ...after,
+    pins: changed(before.pins, after.pins) ? after.pins : stored.pins,
+    displayAs: changed(before.displayAs, after.displayAs) ? after.displayAs : stored.displayAs,
+    serverId: changed(before.serverId, after.serverId) ? after.serverId : stored.serverId,
+    ...(order ? { order } : {}),
+  };
 }
 
 export async function loadAppSettingsFromStorage(deps: SettingsDeps): Promise<AppSettings> {
