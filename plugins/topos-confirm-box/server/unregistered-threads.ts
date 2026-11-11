@@ -185,10 +185,15 @@ export function mergeUnregisteredThreads(
   // ピン止めした親は見出しではなく普通の行として返る(`server/child-threads.ts`)ので、行に無ければ
   // **未登録として足す**(足さないとピン止めが一覧から消える。出口レビュー round1 R1-6)。
   const pinnedParentIds = new Set(pinnedIds);
+  // 親を外すのは**登録簿に行がある親**だけにする。行が無い親は見出しにもならず
+  // (`server/child-threads.ts` の見出しは登録簿の行からしか作られない)、ここで外すと
+  // 見出しにも未登録行にも出ずサイドバーから消える(2026-11-11 実測: 壁打ち23 `4d8cffcf` は
+  // 登録簿に行が無いまま子 `2c917fef` が親として指したため一覧から消えた)。
   const parents = new Set(
     rows
       .map((t) => t.parentAgentId)
-      .filter((id): id is string => id !== null && !pinnedParentIds.has(id)),
+      .filter((id): id is string => id !== null && !pinnedParentIds.has(id))
+      .filter((id) => listed.has(id) || registryKnownIds.has(id)),
   );
   const skipped: Record<SkippedReason, number> = {
     listed: 0,

@@ -155,15 +155,85 @@ test("id の無い要素は無視する(壊れた要素で落ちない)", () => 
 
 test("指摘1: 親として見出しになっているスレは、未登録の行として足さない(二重表示の防止)", () => {
   const rows = [row("kid", { parentAgentId: "cc", parentTitle: "子司令塔" })];
-  const result = mergeUnregisteredThreads(rows, [
-    { id: "cc", title: "子司令塔", status: "running" },
-  ]);
+  const result = mergeUnregisteredThreads(
+    rows,
+    [{ id: "cc", title: "子司令塔", status: "running" }],
+    [],
+    new Set(),
+    new Set(),
+    // 見出しになる親は登録簿に行がある(ここが「行が無い親」だと下の新しいテストの形)
+    new Set(["cc"]),
+  );
   assert.deepEqual(
     result.rows.map((t) => t.agentId),
     ["kid"],
   );
   assert.equal(result.skipped.parent, 1);
   assert.equal(result.skipped.listed, 0);
+});
+
+// ---- 2026-11-11 実測: 登録簿に無い親が子の登録でサイドバーから消えた ----
+
+test("登録簿に行が無い親は、子が親として指していても未登録の行として出す(4d8cffcf)", () => {
+  // 実測の形: 壁打ち23(4d8cffcf)は人が建てたスレで登録簿に行が無い。21:05 にその子
+  // 2c917fef が `parent_agent_id` で親を指す行として登録された。親は登録簿に行が無いので
+  // 見出しにならず、かといって未登録行からも外れていたため、一覧のどちらの面にも出なくなった。
+  const child = row("2c917fef", {
+    parentAgentId: "4d8cffcf",
+    parentTitle: "週次振り返り 2026-11-11",
+  });
+  const result = mergeUnregisteredThreads(
+    [child],
+    [
+      { id: "4d8cffcf", title: "週次振り返り 2026-11-11", status: "running" },
+      { id: "2c917fef", title: "Mac Studio購入判断とQwenの試験", status: "idle" },
+    ],
+  );
+  const byId = new Map(result.rows.map((t) => [t.agentId, t]));
+  // 親は行として戻る(消えたら元の症状に戻る)
+  assert.equal(byId.get("4d8cffcf")?.title, "週次振り返り 2026-11-11");
+  assert.equal(byId.get("4d8cffcf")?.status, "実装中");
+  // 子は登録簿の行のまま(二重に足さない)
+  assert.deepEqual(result.rows.map((t) => t.agentId).sort(), ["2c917fef", "4d8cffcf"]);
+  assert.equal(result.skipped.listed, 1);
+});
+
+test("登録簿にある完了・未畳みの親は、従来どおり行に足さない(見出しの面が担う)", () => {
+  // 4d8cffcf の直しで親の除外条件を絞ったが、登録簿に行がある親は今までどおり外す
+  // (完了で見出しから外れても `readKnownChildThreadIds` が拾う)。
+  const rows = [row("kid", { parentAgentId: "done-parent" })];
+  const result = mergeUnregisteredThreads(
+    rows,
+    [{ id: "done-parent", title: "完了した親", status: "idle" }],
+    [],
+    new Set(),
+    new Set(),
+    new Set(["done-parent"]),
+  );
+  assert.deepEqual(
+    result.rows.map((t) => t.agentId),
+    ["kid"],
+  );
+  assert.equal(result.skipped.parent, 1);
+});
+
+test("登録簿で畳み済みの親は、未登録行として復活させない(アーカイブ失敗の再試行待ち)", () => {
+  const rows = [row("kid", { parentAgentId: "folded-parent" })];
+  const result = mergeUnregisteredThreads(
+    rows,
+    [{ id: "folded-parent", title: "畳んだ親", status: "idle" }],
+    [],
+    new Set(),
+    // 登録簿で archived・Paseo 側に残っている1本
+    new Set(["folded-parent"]),
+    // readKnownChildThreadIds は畳み済みを除くので、ここには入らない
+    new Set(),
+  );
+  assert.deepEqual(
+    result.rows.map((t) => t.agentId),
+    ["kid"],
+  );
+  assert.equal(result.skipped.archivedRegistry, 1);
 });
 
 test("指摘5: 契約どおり文字列の updatedAt を受けて更新順に並べる(数値も受ける)", () => {
