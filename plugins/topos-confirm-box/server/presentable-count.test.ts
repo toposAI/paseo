@@ -143,11 +143,13 @@ test("resolveBadgeCounter: presentable と total を両方そのまま返す(1/1
     presentable: 1,
     total: 10,
     consulting: null,
+    answerableIds: null,
   });
   assert.deepEqual(await badgeRunnerFor('{"presentable": 0, "total": 0}')(), {
     presentable: 0,
     total: 0,
     consulting: null,
+    answerableIds: null,
   });
 });
 
@@ -156,11 +158,13 @@ test("resolveBadgeCounter: 裏方が検討中の件数 consulting もそのま�
     presentable: 1,
     total: 11,
     consulting: 2,
+    answerableIds: null,
   });
   assert.deepEqual(await badgeRunnerFor('{"presentable": 1, "total": 11, "consulting": -1}')(), {
     presentable: 1,
     total: 11,
     consulting: null,
+    answerableIds: null,
   });
 });
 
@@ -169,26 +173,30 @@ test("resolveBadgeCounter: 片方が壊れていてももう片方は生かす�
     presentable: 1,
     total: null,
     consulting: null,
+    answerableIds: null,
   });
   assert.deepEqual(await badgeRunnerFor('{"presentable": 1, "total": null}')(), {
     presentable: 1,
     total: null,
     consulting: null,
+    answerableIds: null,
   });
   assert.deepEqual(await badgeRunnerFor('{"presentable": null, "total": 7}')(), {
     presentable: null,
     total: 7,
     consulting: null,
+    answerableIds: null,
   });
   assert.deepEqual(await badgeRunnerFor('{"presentable": 1, "total": -3}')(), {
     presentable: 1,
     total: null,
     consulting: null,
+    answerableIds: null,
   });
 });
 
 test("resolveBadgeCounter: 壊れた出力・python が落ちたときは両方 null(0件と偽らない)", async () => {
-  const none = { presentable: null, total: null, consulting: null };
+  const none = { presentable: null, total: null, consulting: null, answerableIds: null };
   assert.deepEqual(await badgeRunnerFor("not json")(), none);
   const down = resolveBadgeCounter({
     TOPOS_CONFIRM_BOX_JUDGMENT_CLI_DIR: fakeCheckout(),
@@ -212,9 +220,14 @@ test("Python には `badge-count` だけを渡す(2数版でも引数は増や�
 });
 
 test("computeBadge: 読まない設定・Python 無し・例外は両方 null。それ以外は答えをそのまま", async () => {
-  const none = { presentable: null, total: null, consulting: null };
-  const ok = async () => ({ presentable: 1, total: 10, consulting: 2 });
-  assert.deepEqual(await computeBadge(true, ok), { presentable: 1, total: 10, consulting: 2 });
+  const none = { presentable: null, total: null, consulting: null, answerableIds: null };
+  const ok = async () => ({ presentable: 1, total: 10, consulting: 2, answerableIds: null });
+  assert.deepEqual(await computeBadge(true, ok), {
+    presentable: 1,
+    total: 10,
+    consulting: 2,
+    answerableIds: null,
+  });
   assert.deepEqual(await computeBadge(false, ok), none);
   assert.deepEqual(await computeBadge(true, null), none);
   assert.deepEqual(
@@ -237,4 +250,28 @@ test("cachedPresentableCounter は2数版でも同じ回り方(同時に引い�
   assert.deepEqual(a, { presentable: 1, total: 10 });
   assert.deepEqual(b, a);
   assert.equal(calls, 1);
+});
+
+test("answerable_ids(一覧の印の出所)を読む。壊れていれば null で他の数字は生かす", async () => {
+  const co = fakeCheckout();
+  const ok = fakePython(
+    '{"presentable": 1, "total": 2, "answerable_ids": ["j-a", "j-b"], "consulting": 0}',
+  );
+  const run = resolveBadgeCounter({
+    TOPOS_CONFIRM_BOX_JUDGMENT_CLI_DIR: co,
+    TOPOS_CONFIRM_BOX_JUDGMENT_PYTHON: path.join(ok.dir, "python3"),
+  });
+  assert.ok(run);
+  const got = await run();
+  assert.deepEqual(got.answerableIds, ["j-a", "j-b"]);
+  // total は ids の長さと同じ出所(Python の answerable 1か所)
+  assert.equal(got.total, got.answerableIds?.length);
+  const old = fakePython('{"presentable": 1, "total": 2, "answerable_ids": [1, 2]}');
+  const runOld = resolveBadgeCounter({
+    TOPOS_CONFIRM_BOX_JUDGMENT_CLI_DIR: co,
+    TOPOS_CONFIRM_BOX_JUDGMENT_PYTHON: path.join(old.dir, "python3"),
+  });
+  const gotOld = await (runOld as NonNullable<typeof runOld>)();
+  assert.equal(gotOld.answerableIds, null);
+  assert.equal(gotOld.total, 2);
 });

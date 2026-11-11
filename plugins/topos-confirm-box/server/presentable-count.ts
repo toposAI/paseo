@@ -41,10 +41,24 @@ export interface BadgeCounts {
   total: number | null;
   /** うち裏方が検討中の件数(確認箱の内訳用)。古い Python では null */
   consulting: number | null;
+  /**
+   * 「カードが出せる」判断ノートの id 一覧(Python の `answerable` 1か所の答え。`total` はその長さ)。
+   * 一覧の各行へ印として渡し、バッジと一覧の条件を揃える(2026-11-12)。古い Python では null。
+   */
+  answerableIds: string[] | null;
 }
 export type BadgeRunner = () => Promise<BadgeCounts>;
 
-const UNKNOWN_COUNTS: BadgeCounts = { presentable: null, total: null, consulting: null };
+const UNKNOWN_COUNTS: BadgeCounts = {
+  presentable: null,
+  total: null,
+  consulting: null,
+  answerableIds: null,
+};
+
+function asIds(v: unknown): string[] | null {
+  return Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : null;
+}
 
 function asCount(v: unknown): number | null {
   return typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null;
@@ -117,12 +131,14 @@ export function resolveBadgeCounter(env: NodeJS.ProcessEnv = process.env): Badge
               presentable?: unknown;
               total?: unknown;
               consulting?: unknown;
+              answerable_ids?: unknown;
             };
             // 片方だけ壊れていても、もう片方は生かす(総数が無い古い Python でも presentable は出す)
             resolve({
               presentable: asCount(parsed.presentable),
               total: asCount(parsed.total),
               consulting: asCount(parsed.consulting),
+              answerableIds: asIds(parsed.answerable_ids),
             });
           } catch {
             resolve(UNKNOWN_COUNTS);

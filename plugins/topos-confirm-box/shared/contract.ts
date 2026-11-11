@@ -181,6 +181,12 @@ export const confirmBoxListRpc = defineRpc({
     dir: z.string(),
     generatedAt: z.number(),
     /**
+     * 「カードが出せる」判断ノートの id(Python `answerable` の答え。バッジの総数と同じ出所)。
+     * 一覧の各行(`vault:<id>`)がこれに入っていなければ「カード作成待ち」。null=数えられない(印を出さない)。
+     * バッジの条件と一覧の条件を1か所に揃えるための印(2026-11-12)。
+     */
+    cardReadyNoteIds: z.array(z.string()).nullable().default(null),
+    /**
      * 「UIの最終チェック」の返事待ち・未読の印(項目id → 印)。**サーバの ask 台帳から毎回作る**
      * (画面のメモリに持たない。2026-11-05 ユーザー決定)。台帳を読めない項目は載らない。
      */

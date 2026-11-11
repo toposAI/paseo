@@ -502,10 +502,14 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(confirmBoxListRpc, async (_input, ctx) => {
     const out = await collectCached(ctx);
+    // 一覧の各行へ渡す「カードが出せる」印。バッジの総数と同じ Python `answerable` の答え(1か所)。
+    // 数えられなければ null(印を出さない=一覧は従来どおり)。
+    const { answerableIds } = await computeBadge(vaultSourceEnabled(), badgeCounter);
     // 画面が読まない欄は返さない(転送量を減らす)。サーバ側の控えには残っているので ack はそのまま使える。
     // 画面が使う欄(subject/summary/background/threadId/onHold 等)は落とさない。
     return {
       ...out,
+      cardReadyNoteIds: answerableIds,
       items: out.items.map((it) => {
         const { threadCandidates: _tc, answerLabel: _al, memberIds: _mi, ...rest } = it;
         return rest;
