@@ -93,3 +93,27 @@ export function parsePluginSurfaceRoute(pathname: string): {
     return null;
   }
 }
+
+/** 今開いている URL のパスが、プラグインの面(`/h/<host>/plugin/<id>/surface/<id>`)か。web だけ見える。 */
+export function currentPathIsPluginSurface(pathname: string | null | undefined): boolean {
+  return /^\/h\/[^/]+\/plugin\/[^/]+\/surface\/[^/]+\/?$/.test(pathname ?? "");
+}
+
+/**
+ * プラグインの面を開く。いま別のプラグインの面(同じ面のタブ切替・面から面への移動)を開いているときだけ
+ * `dismissTo`(同じ route 名なので、その面を置き換えて積み重ならない。戻る先も変わらない)。
+ * それ以外(ワークスペースなどから開く)は従来どおり `push`(`dismissTo` は積まれていないと
+ * 今の画面を置き換えて、戻る操作が壊れる)。
+ */
+export function openPluginSurfaceRoute(
+  nav: { push: (href: never) => void; dismissTo: (href: never) => void },
+  href: string,
+  pathname: string | null | undefined,
+): void {
+  if (currentPathIsPluginSurface(pathname)) nav.dismissTo(href as never);
+  else nav.push(href as never);
+}
+
+export function currentWebPathname(): string | null {
+  return typeof window !== "undefined" && window.location ? window.location.pathname : null;
+}

@@ -27,7 +27,12 @@ import {
   PluginPopoverContent,
   type PluginEnvironment,
 } from "../popover";
-import { buildPluginSurfaceRoute, hostIdFromPathname } from "../routes";
+import {
+  buildPluginSurfaceRoute,
+  currentWebPathname,
+  hostIdFromPathname,
+  openPluginSurfaceRoute,
+} from "../routes";
 import {
   selectPluginSidebarTarget,
   type PluginSidebarGroup,
@@ -191,13 +196,16 @@ function SidebarItemContent({
       rememberPluginContributionHost(pluginScreensHostKey(plugin.id), plugin.serverId);
       showPopover(null);
       onBeforeNavigate?.();
-      router.push(
+      // 面から面は dismissTo で置き換え(積み重ねない)、ほかの画面からは push(戻る操作を壊さない)。
+      openPluginSurfaceRoute(
+        router,
         buildPluginSurfaceRoute(
           plugin.serverId,
           plugin.id,
           { kind: "surface", id: screenId },
           params,
         ),
+        currentWebPathname(),
       );
     },
     [onBeforeNavigate, plugin, showPopover],

@@ -10,7 +10,7 @@ import {
 } from "@/stores/workspace-layout-actions";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { rightColumnPlacement } from "./right-column";
-import { buildPluginSurfaceRoute } from "./routes";
+import { buildPluginSurfaceRoute, currentWebPathname, openPluginSurfaceRoute } from "./routes";
 import type { PluginNavigation } from "./actions";
 
 /**
@@ -61,8 +61,12 @@ export function createPluginNavigation(input: {
       router.push(buildPluginSettingsRoute(serverId, pluginId, screenId));
     },
     openSurface(pluginId, surfaceId, params) {
-      router.push(
+      // 面から面(確認箱のタブ切替など)は `dismissTo` で置き換え、積み重ねない(2026-11-12 計測:
+      // `push` だと押すたびに DOM +784)。ほかの画面から開くときは `push`(戻る操作を壊さない)。
+      openPluginSurfaceRoute(
+        router,
         buildPluginSurfaceRoute(serverId, pluginId, { kind: "surface", id: surfaceId }, params),
+        currentWebPathname(),
       );
     },
     openWorkspacePanel(pluginId, panelId, location, options) {
