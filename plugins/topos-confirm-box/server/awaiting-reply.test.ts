@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isAwaitingReply } from "./cardchat.js";
+import { countAwaitingReply, isAwaitingReply } from "./cardchat.js";
 
 const mine = (r: Record<string, unknown>) => r.id === "c1";
 const NOW = 2_000_000_000_000;
@@ -49,4 +49,44 @@ test("取消・7日超・他カード・画像コメントは返事待ちにし�
   );
   assert.equal(isAwaitingReply([{ ...ask, ts: NOW - 8 * 24 * 3600 * 1000 }], mine, NOW), false);
   assert.equal(isAwaitingReply([{ ...ask, id: "other" }], mine, NOW), false);
+});
+
+test("total(answerable_ids)に入らない件の返事待ちは total から引かない(バッジが負・過小にならない)", () => {
+  const ask = (id: string) => ({
+    t: "chat",
+    id,
+    ts: NOW - 1000,
+    question: "?",
+    client_message_id: `m-${id}`,
+  });
+  const rows = [ask("a"), ask("b"), ask("c")];
+  const items = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  // 3件とも返事待ちだが、total に入るのは a だけ(b=カード無し, c=permit 想定)。
+  assert.equal(countAwaitingReply(items, rows, NOW), 3);
+  const inTotal = countAwaitingReply(items, rows, NOW, new Set(["a"]));
+  assert.equal(inTotal, 1);
+  const total = 1;
+  assert.equal(Math.max(0, total - inTotal), 0);
+  // 旧実装(全件を引く)だと 1-3 → 0 に丸まるが、total が 2 のとき過小になる
+  assert.equal(2 - countAwaitingReply(items, rows, NOW, new Set(["a"])), 1);
+  // key 経由でも total の id で絞る
+  assert.equal(countAwaitingReply([{ id: "x", key: "a" }], rows, NOW, new Set(["x"])), 1);
+});
+
+test("vault 項目(pending:vault:j-… / vault:j-…)は素の j-… の onlyIds で照合される", () => {
+  const ask = (id: string) => ({
+    t: "chat",
+    id,
+    ts: NOW - 1000,
+    question: "?",
+    client_message_id: `m-${id}`,
+  });
+  const rows = [ask("pending:vault:j-1"), ask("pending:vault:j-2")];
+  const items = [
+    { id: "pending:vault:j-1", key: "vault:j-1" },
+    { id: "pending:vault:j-2", key: "vault:j-2" },
+  ];
+  assert.equal(countAwaitingReply(items, rows, NOW, new Set(["j-1"])), 1);
+  assert.equal(countAwaitingReply(items, rows, NOW, new Set(["j-9"])), 0);
+  assert.equal(countAwaitingReply(items, rows, NOW, null), 2);
 });

@@ -223,7 +223,7 @@ import {
   cancelFromPane,
   cardChatMarks,
   cardReplyMarks,
-  isAwaitingReply,
+  countAwaitingReply,
   cardExists,
   markQueuedFromPane,
   markSeen,
@@ -877,23 +877,28 @@ export default function contribute(server: PluginServerContext) {
       presentable,
       total: presentableTotal,
       consulting: presentableConsulting,
+      answerableIds: presentableAnswerableIds,
     } = await computeBadge(vaultSourceEnabled(), badgeCounter);
     // 送信済みで返事待ちのカードは数から外す(返事が来れば台帳から自然に戻る)。
     let awaitingReply = 0;
+    let awaitingInTotal = 0;
     try {
       const rows = boxRows(resolveConfirmBoxDir());
       const nowMs = Date.now();
-      for (const item of open) {
-        const keys = new Set([item.id, item.key ?? ""].filter((v) => v.length > 0));
-        const mine = (r: Record<string, unknown>) =>
-          keys.has(String(r.id ?? "")) || (!!r.key && keys.has(String(r.key)));
-        if (isAwaitingReply(rows, mine, nowMs)) awaitingReply += 1;
-      }
+      awaitingReply = countAwaitingReply(open, rows, nowMs);
+      // total(answerable_ids)に入る件だけを total から引く。入らない件を引くとバッジが過小・負になる。
+      awaitingInTotal = countAwaitingReply(
+        open,
+        rows,
+        nowMs,
+        presentableAnswerableIds === null ? null : new Set(presentableAnswerableIds),
+      );
     } catch {
       awaitingReply = 0;
+      awaitingInTotal = 0;
     }
     const shownTotal =
-      presentableTotal === null ? null : Math.max(0, presentableTotal - awaitingReply);
+      presentableTotal === null ? null : Math.max(0, presentableTotal - awaitingInTotal);
     const shownPresentable =
       presentable === null || shownTotal === null ? presentable : Math.min(presentable, shownTotal);
     return {
