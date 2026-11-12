@@ -72,3 +72,21 @@ test("total(answerable_ids)に入らない件の返事待ちは total から引�
   // key 経由でも total の id で絞る
   assert.equal(countAwaitingReply([{ id: "x", key: "a" }], rows, NOW, new Set(["x"])), 1);
 });
+
+test("vault 項目(pending:vault:j-… / vault:j-…)は素の j-… の onlyIds で照合される", () => {
+  const ask = (id: string) => ({
+    t: "chat",
+    id,
+    ts: NOW - 1000,
+    question: "?",
+    client_message_id: `m-${id}`,
+  });
+  const rows = [ask("pending:vault:j-1"), ask("pending:vault:j-2")];
+  const items = [
+    { id: "pending:vault:j-1", key: "vault:j-1" },
+    { id: "pending:vault:j-2", key: "vault:j-2" },
+  ];
+  assert.equal(countAwaitingReply(items, rows, NOW, new Set(["j-1"])), 1);
+  assert.equal(countAwaitingReply(items, rows, NOW, new Set(["j-9"])), 0);
+  assert.equal(countAwaitingReply(items, rows, NOW, null), 2);
+});

@@ -418,6 +418,18 @@ export function isAwaitingReply(
 }
 
 /**
+ * onlyIds 照合の候補。Python の answerable_ids は素の `j-…`、vault 項目の TS 側は
+ * id=`pending:vault:j-…` / key=`vault:j-…` なので、素の値・`pending:` 除去・`vault:` 除去・両方除去を試す。
+ */
+function onlyIdCandidates(value: string | null | undefined): string[] {
+  if (!value) return [];
+  const noPending = value.replace(/^pending:/, "");
+  const noVault = value.replace(/^vault:/, "");
+  const noBoth = noPending.replace(/^vault:/, "");
+  return [value, noPending, noVault, noBoth];
+}
+
+/**
  * 返事待ちのカードを数える。`onlyIds` を渡すと、その id(Python badge-count の answerable_ids =
  * バッジの total に入る件)に当たる件だけを数える。total に入らない件の返事待ちを total から引くと
  * バッジが実際のカード数より小さく(負にも)なるため(2026-11-12)。null なら全件を数える(確認箱タブ側)。
@@ -430,7 +442,12 @@ export function countAwaitingReply(
 ): number {
   let n = 0;
   for (const item of items) {
-    if (onlyIds && !onlyIds.has(item.id)) continue;
+    if (
+      onlyIds &&
+      ![...onlyIdCandidates(item.id), ...onlyIdCandidates(item.key)].some((c) => onlyIds.has(c))
+    ) {
+      continue;
+    }
     const keys = new Set([item.id, item.key ?? ""].filter((v) => v.length > 0));
     const mine = (r: Record<string, unknown>) =>
       keys.has(String(r.id ?? "")) || (!!r.key && keys.has(String(r.key)));
