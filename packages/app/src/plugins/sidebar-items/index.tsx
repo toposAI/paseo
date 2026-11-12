@@ -191,7 +191,9 @@ function SidebarItemContent({
       rememberPluginContributionHost(pluginScreensHostKey(plugin.id), plugin.serverId);
       showPopover(null);
       onBeforeNavigate?.();
-      router.push(
+      // push だと同じ画面を押すたびに旧い画面が積み重なって残る(DOM とポーリングが増え続ける)。
+      // dismissTo は積まれていればそこまで戻り、無ければ push する。
+      router.dismissTo(
         buildPluginSurfaceRoute(
           plugin.serverId,
           plugin.id,

@@ -6,6 +6,7 @@
  * カードごとの会話は 💬 から開く専用ペイン(CardChatPane)に一本化した(旧・カード内の自由記述欄は廃止)。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getCachedList, setCachedList } from "./list-cache.js";
 import type { ComponentProps, ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import type { LayoutChangeEvent } from "react-native";
@@ -154,7 +155,7 @@ export function ConfirmBoxView({
   const list = useRpc(confirmBoxListRpc);
   const decide = useRpc(confirmBoxDecideRpc);
   const permit = useRpc(confirmBoxPermitRpc);
-  const [data, setData] = useState<ConfirmBoxListOutput | null>(null);
+  const [data, setData] = useState<ConfirmBoxListOutput | null>(getCachedList);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [depth, setDepth] = useState<ConfirmBoxDepth>("list");
@@ -188,6 +189,7 @@ export function ConfirmBoxView({
   const reload = useCallback(async () => {
     try {
       const next = await list({});
+      setCachedList(next);
       setData(next);
       setError(null);
       // 一覧とバッジは別の取得なので、30秒の周期次第で数がずれて見える(2026-10-26 20対18の報告)。

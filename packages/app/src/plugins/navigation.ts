@@ -61,7 +61,10 @@ export function createPluginNavigation(input: {
       router.push(buildPluginSettingsRoute(serverId, pluginId, screenId));
     },
     openSurface(pluginId, surfaceId, params) {
-      router.push(
+      // `push` だと同じ画面(確認箱のタブ切替・同じ行の再押下)を押すたびに旧い画面が積み重なって
+      // 残り、DOM とポーリングが増え続ける(2026-11-12 計測: 押すたびに DOM +784・tablist +1)。
+      // `dismissTo` は積まれていればそこまで戻り、無ければ push する。
+      router.dismissTo(
         buildPluginSurfaceRoute(serverId, pluginId, { kind: "surface", id: surfaceId }, params),
       );
     },
