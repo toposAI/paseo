@@ -144,12 +144,14 @@ test("resolveBadgeCounter: presentable と total を両方そのまま返す(1/1
     total: 10,
     consulting: null,
     answerableIds: null,
+    chatConclusions: {},
   });
   assert.deepEqual(await badgeRunnerFor('{"presentable": 0, "total": 0}')(), {
     presentable: 0,
     total: 0,
     consulting: null,
     answerableIds: null,
+    chatConclusions: {},
   });
 });
 
@@ -159,12 +161,14 @@ test("resolveBadgeCounter: 裏方が検討中の件数 consulting もそのま�
     total: 11,
     consulting: 2,
     answerableIds: null,
+    chatConclusions: {},
   });
   assert.deepEqual(await badgeRunnerFor('{"presentable": 1, "total": 11, "consulting": -1}')(), {
     presentable: 1,
     total: 11,
     consulting: null,
     answerableIds: null,
+    chatConclusions: {},
   });
 });
 
@@ -174,29 +178,39 @@ test("resolveBadgeCounter: 片方が壊れていてももう片方は生かす�
     total: null,
     consulting: null,
     answerableIds: null,
+    chatConclusions: {},
   });
   assert.deepEqual(await badgeRunnerFor('{"presentable": 1, "total": null}')(), {
     presentable: 1,
     total: null,
     consulting: null,
     answerableIds: null,
+    chatConclusions: {},
   });
   assert.deepEqual(await badgeRunnerFor('{"presentable": null, "total": 7}')(), {
     presentable: null,
     total: 7,
     consulting: null,
     answerableIds: null,
+    chatConclusions: {},
   });
   assert.deepEqual(await badgeRunnerFor('{"presentable": 1, "total": -3}')(), {
     presentable: 1,
     total: null,
     consulting: null,
     answerableIds: null,
+    chatConclusions: {},
   });
 });
 
 test("resolveBadgeCounter: 壊れた出力・python が落ちたときは両方 null(0件と偽らない)", async () => {
-  const none = { presentable: null, total: null, consulting: null, answerableIds: null };
+  const none = {
+    presentable: null,
+    total: null,
+    consulting: null,
+    answerableIds: null,
+    chatConclusions: {},
+  };
   assert.deepEqual(await badgeRunnerFor("not json")(), none);
   const down = resolveBadgeCounter({
     TOPOS_CONFIRM_BOX_JUDGMENT_CLI_DIR: fakeCheckout(),
@@ -220,13 +234,26 @@ test("Python には `badge-count` だけを渡す(2数版でも引数は増や�
 });
 
 test("computeBadge: 読まない設定・Python 無し・例外は両方 null。それ以外は答えをそのまま", async () => {
-  const none = { presentable: null, total: null, consulting: null, answerableIds: null };
-  const ok = async () => ({ presentable: 1, total: 10, consulting: 2, answerableIds: null });
+  const none = {
+    presentable: null,
+    total: null,
+    consulting: null,
+    answerableIds: null,
+    chatConclusions: {},
+  };
+  const ok = async () => ({
+    presentable: 1,
+    total: 10,
+    consulting: 2,
+    answerableIds: null,
+    chatConclusions: {},
+  });
   assert.deepEqual(await computeBadge(true, ok), {
     presentable: 1,
     total: 10,
     consulting: 2,
     answerableIds: null,
+    chatConclusions: {},
   });
   assert.deepEqual(await computeBadge(false, ok), none);
   assert.deepEqual(await computeBadge(true, null), none);
@@ -274,4 +301,15 @@ test("answerable_ids(一覧の印の出所)を読む。壊れていれば null �
   const gotOld = await (runOld as NonNullable<typeof runOld>)();
   assert.equal(gotOld.answerableIds, null);
   assert.equal(gotOld.total, 2);
+});
+
+test("resolveBadgeCounter: chat_conclusions(チャットで決定した結論の逐語)をそのまま渡す(壊れた値は捨てる)", async () => {
+  const r = await badgeRunnerFor(
+    '{"presentable": 1, "total": 2, "answerable_ids": ["j-a"], "chat_conclusions": {"j-a": "A案で進めて", "j-b": 3}}',
+  )();
+  assert.deepEqual(r.chatConclusions, { "j-a": "A案で進めて" });
+  assert.deepEqual(
+    (await badgeRunnerFor('{"presentable": 1, "chat_conclusions": [1]}')()).chatConclusions,
+    {},
+  );
 });

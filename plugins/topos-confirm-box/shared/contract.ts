@@ -187,6 +187,12 @@ export const confirmBoxListRpc = defineRpc({
      */
     cardReadyNoteIds: z.array(z.string()).nullable().default(null),
     /**
+     * チャット欄で決定が言われたカードの逐語 {判断ノートid: 発言}(2026-11-12)。
+     * ユーザー原文「チャット欄では閉じなくていいよ。チャット欄で結論がでても、ぼくが手動で完了押します。」
+     * カードは閉じず、行に「結論: ○○(チャットで決定)。完了を押すと閉じます」の印を出すためのデータ。
+     */
+    chatConclusions: z.record(z.string(), z.string()).default({}),
+    /**
      * 「UIの最終チェック」の返事待ち・未読の印(項目id → 印)。**サーバの ask 台帳から毎回作る**
      * (画面のメモリに持たない。2026-11-05 ユーザー決定)。台帳を読めない項目は載らない。
      */

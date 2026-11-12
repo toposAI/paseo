@@ -46,6 +46,12 @@ export interface BadgeCounts {
    * 一覧の各行へ印として渡し、バッジと一覧の条件を揃える(2026-11-12)。古い Python では null。
    */
   answerableIds: string[] | null;
+  /**
+   * 確認箱チャット欄で「決定をはっきり言った」カードの逐語 {判断ノートid: 発言}。
+   * カードはチャットでは閉じない(ユーザーが「完了」を押す)ので、一覧に「結論: ○○(チャットで決定)。
+   * 完了を押すと閉じます」の印を出すためのデータ(2026-11-12)。古い Python では空。
+   */
+  chatConclusions: Record<string, string>;
 }
 export type BadgeRunner = () => Promise<BadgeCounts>;
 
@@ -54,7 +60,18 @@ const UNKNOWN_COUNTS: BadgeCounts = {
   total: null,
   consulting: null,
   answerableIds: null,
+  chatConclusions: {},
 };
+
+function asConclusions(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (v && typeof v === "object" && !Array.isArray(v)) {
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      if (typeof x === "string" && x) out[k] = x;
+    }
+  }
+  return out;
+}
 
 function asIds(v: unknown): string[] | null {
   return Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : null;
@@ -132,6 +149,7 @@ export function resolveBadgeCounter(env: NodeJS.ProcessEnv = process.env): Badge
               total?: unknown;
               consulting?: unknown;
               answerable_ids?: unknown;
+              chat_conclusions?: unknown;
             };
             // 片方だけ壊れていても、もう片方は生かす(総数が無い古い Python でも presentable は出す)
             resolve({
@@ -139,6 +157,7 @@ export function resolveBadgeCounter(env: NodeJS.ProcessEnv = process.env): Badge
               total: asCount(parsed.total),
               consulting: asCount(parsed.consulting),
               answerableIds: asIds(parsed.answerable_ids),
+              chatConclusions: asConclusions(parsed.chat_conclusions),
             });
           } catch {
             resolve(UNKNOWN_COUNTS);
