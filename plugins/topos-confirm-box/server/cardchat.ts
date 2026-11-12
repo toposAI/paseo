@@ -417,6 +417,28 @@ export function isAwaitingReply(
   return lastReplyAt === null || lastReplyAt < lastAsk;
 }
 
+/**
+ * 返事待ちのカードを数える。`onlyIds` を渡すと、その id(Python badge-count の answerable_ids =
+ * バッジの total に入る件)に当たる件だけを数える。total に入らない件の返事待ちを total から引くと
+ * バッジが実際のカード数より小さく(負にも)なるため(2026-11-12)。null なら全件を数える(確認箱タブ側)。
+ */
+export function countAwaitingReply(
+  items: { id: string; key?: string | null }[],
+  rows: Record<string, unknown>[],
+  now: number,
+  onlyIds: ReadonlySet<string> | null = null,
+): number {
+  let n = 0;
+  for (const item of items) {
+    if (onlyIds && !onlyIds.has(item.id)) continue;
+    const keys = new Set([item.id, item.key ?? ""].filter((v) => v.length > 0));
+    const mine = (r: Record<string, unknown>) =>
+      keys.has(String(r.id ?? "")) || (!!r.key && keys.has(String(r.key)));
+    if (isAwaitingReply(rows, mine, now)) n += 1;
+  }
+  return n;
+}
+
 export interface CardReplyMarks {
   /** 送ったが返事がまだ(バッジの数から外す)。 */
   waiting: boolean;
