@@ -6,7 +6,7 @@
  * カードごとの会話は 💬 から開く専用ペイン(CardChatPane)に一本化した(旧・カード内の自由記述欄は廃止)。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getCachedList, setCachedList } from "./list-cache.js";
+import { getCachedList, setCachedList, STALE_WRITE_NOTICE } from "./list-cache.js";
 import type { ComponentProps, ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import type { LayoutChangeEvent } from "react-native";
@@ -126,7 +126,10 @@ export function ConfirmBoxView({
   openScreen,
   initialTab,
   onOpenPriority,
+  hostId,
 }: Pick<PluginHostProps, "theme"> & {
+  /** 前回表示(一覧の写し)をサーバーごとに分けるための、今のホストのID。 */
+  hostId?: string;
   /**
    * 渡されたら、「優先順位」のタブを選んだときに箱の中で切り替えず、これを呼ぶ(ポップオーバー用:
    * 優先順位はワークスペースのパネルとして出す。`PriorityPanel.tsx`)。
@@ -155,7 +158,10 @@ export function ConfirmBoxView({
   const list = useRpc(confirmBoxListRpc);
   const decide = useRpc(confirmBoxDecideRpc);
   const permit = useRpc(confirmBoxPermitRpc);
-  const [data, setData] = useState<ConfirmBoxListOutput | null>(getCachedList);
+  const [data, setData] = useState<ConfirmBoxListOutput | null>(() => getCachedList(hostId));
+  // 前回表示を出している間は false。取り直しが1度成功するまで、決定・完了・回答の書き込みを止める
+  // (古いカードに答えると、もう済んだ件へ書いてしまう)。前回表示が無ければ最初から true。
+  const freshRef = useRef(getCachedList(hostId) === null);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [depth, setDepth] = useState<ConfirmBoxDepth>("list");
@@ -189,7 +195,8 @@ export function ConfirmBoxView({
   const reload = useCallback(async () => {
     try {
       const next = await list({});
-      setCachedList(next);
+      setCachedList(next, hostId);
+      freshRef.current = true;
       setData(next);
       setError(null);
       // 一覧とバッジは別の取得なので、30秒の周期次第で数がずれて見える(2026-10-26 20対18の報告)。
@@ -199,10 +206,12 @@ export function ConfirmBoxView({
       lastOpen.current = open;
       return true;
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      // 取り直せていない間の表示は前回のもの。失敗の文と並べて出すので、古い表示だと分かるようにする。
+      setError(freshRef.current ? msg : `${msg}(いま出ているのは前回の表示です)`);
       return false;
     }
-  }, [list]);
+  }, [list, hostId]);
 
   // 失敗したら短く待って試し直す(30秒待つと、その間ずっと画面が古いまま=新しいカードが出ない)。
   // ただし落ちているサーバを撃ち続けないよう、失敗が続くほど間隔を伸ばす(5→10→20→30秒で頭打ち)。
@@ -581,6 +590,10 @@ export function ConfirmBoxView({
 
   const choose = useCallback(
     async (item: ConfirmBoxItem, optionId: string) => {
+      if (!freshRef.current) {
+        setNotice(STALE_WRITE_NOTICE);
+        return;
+      }
       // 押せた瞬間に無効化する(state の反映を待たずに弾く)。
       if (ackedRef.current.has(item.id)) return;
       ackedRef.current.add(item.id);
@@ -637,6 +650,10 @@ export function ConfirmBoxView({
       // 押した瞬間に「受け取りました」を出す(完了・却下も他のボタンと同じ扱い)。
       // 二重押しは ackedRef で弾く(猶予が切れる前に2回目が走ると二重に書いてしまう)。
       const what = kind === "reject" ? "却下" : "完了";
+      if (!freshRef.current) {
+        setNotice(STALE_WRITE_NOTICE);
+        return;
+      }
       if (ackedRef.current.has(item.id)) return;
       ackedRef.current.add(item.id);
       setAcks((cur) => ({ ...cur, [item.id]: { label: what, status: "sending" } }));
@@ -698,6 +715,10 @@ export function ConfirmBoxView({
     async (item: ConfirmBoxItem, answers: Record<string, string>) => {
       if (item.kind !== "permit" || !item.agentId) {
         setNotice("この項目は回答を送れません");
+        return;
+      }
+      if (!freshRef.current) {
+        setNotice(STALE_WRITE_NOTICE);
         return;
       }
       if (ackedRef.current.has(item.id)) return;
@@ -894,7 +915,7 @@ export function ConfirmBoxView({
       <BugReportsView theme={theme} showArchived={showAll.bugs} onToggleInfo={setToggleInfo} />
     );
   } else if (shownTab === "notify") {
-    content = <NotificationsView theme={theme} />;
+    content = <NotificationsView theme={theme} hostId={hostId} />;
   } else if (shownTab === "reports") {
     content = <ReportsView theme={theme} />;
   } else {

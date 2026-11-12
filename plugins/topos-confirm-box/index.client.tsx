@@ -364,13 +364,14 @@ function boxInitialTab(param: string | undefined): "bugs" | "notify" | "reports"
   return param === "notify" || param === "reports" || param === "priority" ? param : "bugs";
 }
 
-function Screen({ theme, navigation, layout, params }: PluginScreenProps) {
+function Screen({ theme, navigation, layout, params, host }: PluginScreenProps) {
   const tab = boxInitialTab(params.tab);
   const openAgent = useOpenAgent(navigation);
   return (
     <ConfirmBoxView
       key={tab}
       theme={theme}
+      hostId={host.id}
       openAgent={openAgent}
       layout={layout}
       openScreen={openBoxScreen}
@@ -383,7 +384,7 @@ function Screen({ theme, navigation, layout, params }: PluginScreenProps) {
  * 下部バーの「ユーザー判断」から開く画面。そのタブだけを出す(並びは出さない)。
  * タブごとに状態(絞り込み・並び)を持ち越さないよう `key` で作り直す。
  */
-function BoxTabScreen({ theme, navigation, layout, params }: PluginScreenProps) {
+function BoxTabScreen({ theme, navigation, layout, params, host }: PluginScreenProps) {
   const openAgent = useOpenAgent(navigation);
   // `tab=priority` で開かれたら優先順位のタブだけを出す。
   const tab = params.tab === "priority" ? "priority" : "items";
@@ -391,6 +392,7 @@ function BoxTabScreen({ theme, navigation, layout, params }: PluginScreenProps) 
     <ConfirmBoxView
       key={tab}
       theme={theme}
+      hostId={host.id}
       openAgent={openAgent}
       layout={layout}
       mode={tab}

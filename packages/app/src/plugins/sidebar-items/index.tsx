@@ -27,7 +27,12 @@ import {
   PluginPopoverContent,
   type PluginEnvironment,
 } from "../popover";
-import { buildPluginSurfaceRoute, hostIdFromPathname } from "../routes";
+import {
+  buildPluginSurfaceRoute,
+  currentWebPathname,
+  hostIdFromPathname,
+  openPluginSurfaceRoute,
+} from "../routes";
 import {
   selectPluginSidebarTarget,
   type PluginSidebarGroup,
@@ -191,15 +196,16 @@ function SidebarItemContent({
       rememberPluginContributionHost(pluginScreensHostKey(plugin.id), plugin.serverId);
       showPopover(null);
       onBeforeNavigate?.();
-      // push だと同じ画面を押すたびに旧い画面が積み重なって残る(DOM とポーリングが増え続ける)。
-      // dismissTo は積まれていればそこまで戻り、無ければ push する。
-      router.dismissTo(
+      // 面から面は dismissTo で置き換え(積み重ねない)、ほかの画面からは push(戻る操作を壊さない)。
+      openPluginSurfaceRoute(
+        router,
         buildPluginSurfaceRoute(
           plugin.serverId,
           plugin.id,
           { kind: "surface", id: screenId },
           params,
         ),
+        currentWebPathname(),
       );
     },
     [onBeforeNavigate, plugin, showPopover],

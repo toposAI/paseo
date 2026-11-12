@@ -7,7 +7,7 @@
  * 既読は箱の `ack` イベントを1行追記するだけ(本体ストアと同じ契約)。`ackall` は
  * その時点以前の未読をまとめて既読にする。
  */
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useRpc, type PluginHostProps } from "@getpaseo/plugin/client";
 import {
@@ -18,7 +18,7 @@ import {
 } from "../shared/contract.js";
 import type { ConfirmBoxItem, ConfirmBoxListOutput } from "../shared/contract.js";
 import { notifyBoxChanged } from "./events.js";
-import { getCachedList, setCachedList } from "./list-cache.js";
+import { allReadLabel, getCachedList, setCachedList, STALE_WRITE_NOTICE } from "./list-cache.js";
 
 const REFRESH_MS = 30_000;
 /** 一度に並べる通知の数。残りは「もっと見る」で読む(既読も表示で数百件になるため)。 */
@@ -41,11 +41,16 @@ function describe(
   return `通知 ${total}件(未読 ${unread}件・うち緊急 ${urgent}件)`;
 }
 
-export function NotificationsView({ theme }: Pick<PluginHostProps, "theme">) {
+export function NotificationsView({
+  theme,
+  hostId,
+}: Pick<PluginHostProps, "theme"> & { hostId?: string }) {
   const list = useRpc(confirmBoxListRpc);
   const ack = useRpc(confirmBoxAckRpc);
   const ackAll = useRpc(confirmBoxAckAllRpc);
-  const [data, setData] = useState<ConfirmBoxListOutput | null>(getCachedList);
+  const [data, setData] = useState<ConfirmBoxListOutput | null>(() => getCachedList(hostId));
+  // 前回表示のままの間は false。取り直しが成功するまで既読の書き込みを止める。
+  const freshRef = useRef(getCachedList(hostId) === null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -56,13 +61,15 @@ export function NotificationsView({ theme }: Pick<PluginHostProps, "theme">) {
   const reload = useCallback(async () => {
     try {
       const next = await list({});
-      setCachedList(next);
+      setCachedList(next, hostId);
+      freshRef.current = true;
       setData(next);
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(freshRef.current ? msg : `${msg}(いま出ているのは前回の表示です)`);
     }
-  }, [list]);
+  }, [list, hostId]);
 
   useEffect(() => {
     void reload();
@@ -157,8 +164,15 @@ export function NotificationsView({ theme }: Pick<PluginHostProps, "theme">) {
   const showMore = useCallback(() => setLimit((n) => n + PAGE_SIZE), []);
   const shown = visible.length > limit ? visible.slice(0, limit) : visible;
 
+  // 「すべて既読」は画面に出ていない未読(50件より先)も既読にする。押す前に件数が分かるようにする。
+  const hiddenUnread = visible.slice(shown.length).filter((i) => i.state === "new").length;
+
   const markRead = useCallback(
     async (item: ConfirmBoxItem) => {
+      if (!freshRef.current) {
+        setNotice(STALE_WRITE_NOTICE);
+        return;
+      }
       try {
         const r = await ack({ id: item.id, action: "read" });
         setNotice(r.message);
@@ -172,6 +186,10 @@ export function NotificationsView({ theme }: Pick<PluginHostProps, "theme">) {
   );
 
   const markAll = useCallback(async () => {
+    if (!freshRef.current) {
+      setNotice(STALE_WRITE_NOTICE);
+      return;
+    }
     setBusy(true);
     try {
       const r = await ackAll({});
@@ -196,7 +214,9 @@ export function NotificationsView({ theme }: Pick<PluginHostProps, "theme">) {
             style={busy ? s.subOff : s.btn}
             onPress={busy ? undefined : markAll}
           >
-            <Text style={busy ? s.subText : s.btnText}>{busy ? "処理中…" : "すべて既読"}</Text>
+            <Text style={busy ? s.subText : s.btnText}>
+              {busy ? "処理中…" : allReadLabel(hiddenUnread)}
+            </Text>
           </Pressable>
         ) : null}
       </View>

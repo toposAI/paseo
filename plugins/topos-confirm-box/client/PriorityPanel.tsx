@@ -44,6 +44,7 @@ export function PriorityPanel({
   theme,
   layout,
   navigation,
+  host,
 }: PluginHostProps & {
   navigation?: { openAgent: (input: { agentId: string; placement?: "right" }) => void };
 }) {
@@ -65,6 +66,7 @@ export function PriorityPanel({
     <View style={fill} onLayout={onLayout}>
       <ConfirmBoxView
         theme={theme}
+        hostId={host.id}
         layout={layout}
         containerWidth={width || undefined}
         mode="priority"
