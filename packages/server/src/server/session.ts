@@ -8302,6 +8302,16 @@ export class Session {
       // typed it: the CLI then sends an explicit "interrupt", which skips the queue.
       const isAgentOriginMessage =
         Boolean(msg.sourceAgentId) || this.clientType === "cli" || this.clientType === "mcp";
+      // Hidden deliveries are automation-only: a local CLI client may ask for them, nothing else
+      // may. Anything else that sends the flag is treated as an ordinary message (never silently
+      // dropped), so a chat surface cannot make text vanish from the window a person is reading.
+      const systemNotify = msg.systemNotify === true && this.clientType === "cli";
+      if (msg.systemNotify === true && !systemNotify) {
+        this.sessionLogger.trace(
+          { agentId, clientType: this.clientType },
+          "agent.session.system_notify_ignored",
+        );
+      }
       this.sessionLogger.trace(
         {
           agentId,
@@ -8325,6 +8335,7 @@ export class Session {
           // Agent-to-agent (CLI/MCP clients, or any message naming a source agent) that did not
           // ask for interrupt/steer waits for the turn boundary. App input keeps interrupting.
           queueIfBusy: !msg.activeTurnBehavior && isAgentOriginMessage,
+          systemNotify,
           clearPendingPermissions: true,
           logger: this.sessionLogger,
         });

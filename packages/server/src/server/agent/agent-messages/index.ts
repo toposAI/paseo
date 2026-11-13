@@ -113,7 +113,25 @@ export function prepareAgentMessage(
   prompt: AgentPromptInput,
   source?: AgentPromptSource,
   id?: string,
+  options?: { systemNotify?: boolean },
 ): { prompt: AgentPromptInput; messageId?: string } {
+  if (options?.systemNotify) {
+    // Machine automation (digest flush, child-finished notices, patrols) is delivered but kept
+    // out of the chat: the bare system envelope is the one shape projectAgentMessage drops, and
+    // re-quoting it below would put it back in the timeline. Only local CLI clients reach this
+    // branch (session.ts gates on clientType), so a person cannot hide what they typed.
+    const messageId = id ?? randomUUID();
+    const text =
+      typeof prompt === "string" ? prompt : prompt.flatMap(renderMessageText).join("\n\n");
+    const envelope = formatSystemNotificationPrompt(text);
+    return {
+      messageId,
+      prompt:
+        typeof prompt === "string"
+          ? envelope
+          : [{ type: "text", text: envelope }, ...prompt.filter((block) => block.type === "image")],
+    };
+  }
   if (!source) {
     const submittedText =
       typeof prompt === "string"

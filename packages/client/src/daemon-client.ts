@@ -430,6 +430,8 @@ export interface SendMessageOptions {
   activeTurnBehavior?: ActiveTurnBehavior;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: SendAgentMessageRequest["attachments"];
+  /** Deliver as a system notification (hidden from the chat timeline). CLI automation only. */
+  systemNotify?: boolean;
 }
 
 export interface AgentAttentionRequiredNotification {
@@ -3503,6 +3505,7 @@ export class DaemonClient {
       ...(options?.activeTurnBehavior ? { activeTurnBehavior: options.activeTurnBehavior } : {}),
       ...(options?.images ? { images: options.images } : {}),
       ...(options?.attachments ? { attachments: options.attachments } : {}),
+      ...(options?.systemNotify ? { systemNotify: true } : {}),
     });
     const payload = await this.sendRequest({
       requestId,

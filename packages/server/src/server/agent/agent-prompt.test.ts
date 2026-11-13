@@ -856,6 +856,39 @@ test("a human pasting an agent envelope stays a human message through provider r
   });
 });
 
+test("systemNotify sends the bare envelope, and the same text typed by a person stays visible", () => {
+  const hidden = prepareAgentMessage("child finished", undefined, "system-1", {
+    systemNotify: true,
+  });
+  expect(hidden.messageId).toBe("system-1");
+  expect(hidden.prompt).toBe(formatSystemNotificationPrompt("child finished"));
+  expect(isSystemInjectedEnvelope(String(hidden.prompt))).toBe(true);
+  expect(
+    projectAgentMessage({
+      type: "user_message",
+      text: String(hidden.prompt),
+      messageId: "provider-echo",
+    }),
+  ).toBeNull();
+
+  // Without the flag the same text is an ordinary message, and a bare envelope a caller pasted
+  // is quoted back into a visible user turn — so nothing can hide behind the envelope by accident.
+  const typed = prepareAgentMessage("child finished", undefined, "human-1");
+  expect(typed.prompt).toBe("child finished");
+  const pasted = prepareAgentMessage(
+    formatSystemNotificationPrompt("child finished"),
+    undefined,
+    "human-2",
+  );
+  expect(
+    projectAgentMessage({
+      type: "user_message",
+      text: String(pasted.prompt),
+      messageId: "provider-echo-2",
+    }),
+  ).not.toBeNull();
+});
+
 test("sendPromptToAgent with queueIfBusy never interrupts a running turn and delivers at the turn boundary", async () => {
   let busy = true;
   let subscriber: ((event: AgentManagerEvent) => void) | null = null;

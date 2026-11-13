@@ -298,6 +298,12 @@ export interface SendPromptToAgentParams {
    * Set for agent-to-agent messages that did not ask for interrupt/steer explicitly.
    */
   queueIfBusy?: boolean;
+  /**
+   * Deliver as a machine system notification: the agent receives the text, the timeline
+   * projection hides it from the chat. Only the local CLI send path sets this (session.ts
+   * gates on clientType); human and MCP surfaces cannot.
+   */
+  systemNotify?: boolean;
   logger: Logger;
 }
 
@@ -419,7 +425,9 @@ export async function sendPromptToAgent(
   }
 
   const source = await resolvePromptSource(params.source, params.agentManager, params.agentStorage);
-  const delivery = prepareAgentMessage(params.prompt, source, params.messageId);
+  const delivery = prepareAgentMessage(params.prompt, source, params.messageId, {
+    systemNotify: params.systemNotify,
+  });
   const runOptions = delivery.messageId
     ? { ...params.runOptions, clientMessageId: delivery.messageId }
     : params.runOptions;

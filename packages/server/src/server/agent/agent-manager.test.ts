@@ -24,7 +24,7 @@ import { toAgentPayload } from "./agent-projections.js";
 import { projectTimelineRows } from "./timeline-projection.js";
 import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { AGENT_TITLE_SOURCE_LABEL } from "@getpaseo/protocol/agent-title-limits";
-import { startAgentRun } from "./agent-prompt.js";
+import { sendPromptToAgent, startAgentRun } from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
@@ -1663,6 +1663,10 @@ class StreamingAssistantClient implements AgentClient {
 interface FakeCodexEmitterArgs {
   turnItems?: AgentTimelineItem[];
   historyItems?: AgentTimelineItem[];
+  /** Observe the prompt the manager hands to the provider. */
+  onStartTurn?: (prompt: AgentPromptInput) => void;
+  /** Echo the received prompt back as the provider would, so projection can be checked. */
+  echoUserMessage?: boolean;
 }
 
 function fakeCodexEmitting(args: FakeCodexEmitterArgs): AgentClient {
@@ -1670,11 +1674,25 @@ function fakeCodexEmitting(args: FakeCodexEmitterArgs): AgentClient {
   const historyItems = args.historyItems ?? [];
 
   class FakeCodexSession extends TestAgentSession {
-    override async startTurn(): Promise<{ turnId: string }> {
+    override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
       const turnId = "turn-fake-codex";
+      args.onStartTurn?.(prompt);
+      const echoed: AgentTimelineItem[] = args.echoUserMessage
+        ? [
+            {
+              type: "user_message",
+              text:
+                typeof prompt === "string"
+                  ? prompt
+                  : prompt
+                      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                      .join("\n\n"),
+            },
+          ]
+        : [];
       setTimeout(() => {
         this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
-        for (const item of turnItems) {
+        for (const item of [...echoed, ...turnItems]) {
           this.pushEvent({ type: "timeline", provider: this.provider, item, turnId });
         }
         this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
@@ -11499,6 +11517,49 @@ test("user_message events wrapping a paseo-system envelope are not added to the 
 
   expect(userMessages).toHaveLength(1);
   expect(userMessages[0].text).toBe("plain user message");
+});
+
+test("sendPromptToAgent with systemNotify reaches the provider but never shows in the timeline", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-system-notify-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const prompts: AgentPromptInput[] = [];
+
+  const codex = fakeCodexEmitting({
+    onStartTurn: (prompt) => prompts.push(prompt),
+    echoUserMessage: true,
+  });
+
+  const manager = new AgentManager({
+    clients: { codex },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-0000000005a3",
+  });
+
+  const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+
+  await sendPromptToAgent({
+    agentManager: manager,
+    agentStorage: storage,
+    agentId: snapshot.id,
+    prompt: "child finished",
+    messageId: "system-notify-1",
+    systemNotify: true,
+    activeTurnBehavior: "interrupt",
+    logger,
+  });
+
+  // The agent receives the text in the envelope shape it already understands…
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toBe(formatSystemNotificationPrompt("child finished"));
+  // …and the provider echo is projected away, so nothing appears in the chat.
+  const userMessages = manager
+    .getTimeline(snapshot.id)
+    .filter((item) => item.type === "user_message");
+  expect(userMessages).toHaveLength(0);
 });
 
 test("user_message events wrapping a paseo-system envelope are not restored during history replay", async () => {

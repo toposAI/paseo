@@ -34,6 +34,7 @@ export interface AgentSendOptions extends CommandOptions {
   image?: string[];
   prompt?: string;
   promptFile?: string;
+  systemNotify?: boolean;
 }
 
 // A person typing in a terminal has a TTY and is not running inside an agent. Agents' tools,
@@ -60,6 +61,10 @@ export function addSendOptions(cmd: Command): Command {
     .option(
       "--interrupt",
       "If the agent is mid-turn, interrupt it now. Default from a terminal you type in: interrupt; from agents, scripts and launchd: wait for the turn boundary",
+    )
+    .option(
+      "--system-notify",
+      "Deliver as a machine system notification: the agent receives the text, the chat timeline hides it. Automation only — refused for a person at a terminal",
     );
 }
 
@@ -202,6 +207,19 @@ export async function runSendCommand(
     promptFile: options.promptFile,
   });
 
+  // Hidden deliveries must not be reachable from the channel a person types into: the message
+  // would leave no trace in the chat they are reading. Scripts, launchd jobs and agents' tools
+  // run without a TTY (and with PASEO_AGENT_ID), so automation is unaffected.
+  if (options.systemNotify && isHumanAtTerminal()) {
+    const error: CommandError = {
+      code: "SYSTEM_NOTIFY_REFUSED",
+      message:
+        "--system-notify is for automation only (digest flush, child-finished notices, patrols); a person at a terminal cannot send a message the chat hides",
+      details: "Drop --system-notify to send a normal message.",
+    };
+    throw error;
+  }
+
   const client = await connectToDaemon({ target: options.daemonTarget });
 
   try {
@@ -218,6 +236,7 @@ export async function runSendCommand(
       images,
       sourceAgentId: process.env.PASEO_AGENT_ID?.trim() || undefined,
       ...(activeTurnBehavior ? { activeTurnBehavior } : {}),
+      ...(options.systemNotify ? { systemNotify: true } : {}),
     });
 
     // If --no-wait, return immediately

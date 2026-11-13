@@ -1372,6 +1372,13 @@ export const SendAgentMessageRequestSchema = z.object({
   activeTurnBehavior: ActiveTurnBehaviorSchema.optional(),
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,
+  /**
+   * Deliver as a machine system notification rather than a user turn: the agent still receives
+   * the text, but the timeline projection drops it so it never shows in the chat. The daemon
+   * only honors this for local CLI clients (`clientType === "cli"`); browser, mobile and MCP
+   * surfaces cannot turn it on. Used by Topos automation (digest flush, child-finished notices).
+   */
+  systemNotify: z.boolean().optional(),
 });
 
 export const WaitForFinishRequestSchema = z.object({
