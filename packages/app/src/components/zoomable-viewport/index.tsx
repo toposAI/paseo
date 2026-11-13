@@ -3,7 +3,15 @@ import { View, type LayoutChangeEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
-import { FIT_TRANSFORM, fitContentSize, zoomContentAtPoint, type ViewportSize } from "./geometry";
+import {
+  FIT_TRANSFORM,
+  fitContentSize,
+  isActivePinchUpdate,
+  isPointInsideTransformedContent,
+  resolveSwipe,
+  zoomContentAtPoint,
+  type ViewportSize,
+} from "./geometry";
 import { ViewportToolbar } from "./toolbar";
 import type { ZoomableViewportProps } from "./types";
 
@@ -15,8 +23,11 @@ export function ZoomableViewport({
   children,
   actions = [],
   accessibilityLabel,
+  fit,
   maxScale = DEFAULT_MAX_SCALE,
   minScale = DEFAULT_MIN_SCALE,
+  onPressOutsideContent,
+  onSwipe,
   style,
   testID,
 }: ZoomableViewportProps) {
@@ -31,9 +42,11 @@ export function ZoomableViewport({
   const pinchFocalX = useSharedValue(0);
   const pinchFocalY = useSharedValue(0);
   const pinchReady = useSharedValue(false);
+  const pinchTouchCount = useSharedValue(0);
+  const swipeEligible = useSharedValue(false);
   const fittedContent = useMemo(
-    () => (viewport ? fitContentSize(contentSize, viewport) : null),
-    [contentSize, viewport],
+    () => (viewport ? fitContentSize(contentSize, viewport, fit) : null),
+    [contentSize, fit, viewport],
   );
 
   const reset = useCallback(() => {
@@ -52,6 +65,7 @@ export function ZoomableViewport({
         .onBegin(() => {
           startX.value = translateX.value;
           startY.value = translateY.value;
+          swipeEligible.value = true;
         })
         .onUpdate((event) => {
           if (!fittedContent || !viewport || scale.value <= minScale) return;
@@ -59,14 +73,44 @@ export function ZoomableViewport({
           const maxY = Math.max(0, (fittedContent.height * scale.value - viewport.height) / 2);
           translateX.value = Math.min(maxX, Math.max(-maxX, startX.value + event.translationX));
           translateY.value = Math.min(maxY, Math.max(-maxY, startY.value + event.translationY));
+        })
+        .onEnd((event, success) => {
+          if (!success || !onSwipe) return;
+          const direction = resolveSwipe({
+            deltaX: event.translationX,
+            deltaY: event.translationY,
+            scale: scale.value,
+            usedSecondPointer: !swipeEligible.value,
+          });
+          if (direction) runOnJS(onSwipe)(direction);
         }),
-    [fittedContent, minScale, scale, startX, startY, translateX, translateY, viewport],
+    [
+      fittedContent,
+      minScale,
+      onSwipe,
+      scale,
+      startX,
+      startY,
+      swipeEligible,
+      translateX,
+      translateY,
+      viewport,
+    ],
   );
 
   const pinchGesture = useMemo(
     () =>
       Gesture.Pinch()
-        .onBegin(() => {
+        .onTouchesDown((event) => {
+          pinchTouchCount.value = event.numberOfTouches;
+          // A second finger turns the gesture into a pinch; it must not also count as a swipe.
+          if (event.numberOfTouches >= 2) swipeEligible.value = false;
+        })
+        .onTouchesUp((event) => {
+          pinchTouchCount.value = event.numberOfTouches;
+        })
+        .onBegin((event) => {
+          pinchTouchCount.value = event.numberOfPointers;
           startScale.value = scale.value;
           startX.value = translateX.value;
           startY.value = translateY.value;
@@ -76,7 +120,7 @@ export function ZoomableViewport({
           if (!fittedContent || !viewport) return;
           // Android emits one final pinch update after a finger lifts. Its focal point belongs to
           // the remaining pointer, so applying it makes the content jump as the gesture ends.
-          if (event.numberOfPointers < 2) return;
+          if (!isActivePinchUpdate(pinchTouchCount.value, event.numberOfPointers)) return;
           if (!pinchReady.value) {
             pinchFocalX.value = event.focalX;
             pinchFocalY.value = event.focalY;
@@ -95,7 +139,10 @@ export function ZoomableViewport({
           translateX.value = Math.min(maxX, Math.max(-maxX, nextX));
           translateY.value = Math.min(maxY, Math.max(-maxY, nextY));
         })
-        .onFinalize(() => runOnJS(setToolbarScale)(scale.value)),
+        .onFinalize(() => {
+          pinchTouchCount.value = 0;
+          runOnJS(setToolbarScale)(scale.value);
+        }),
     [
       fittedContent,
       maxScale,
@@ -103,25 +150,68 @@ export function ZoomableViewport({
       pinchFocalX,
       pinchFocalY,
       pinchReady,
+      pinchTouchCount,
       scale,
       startScale,
       startX,
       startY,
+      swipeEligible,
       translateX,
       translateY,
       viewport,
     ],
   );
-  const gesture = useMemo(
+  const doubleTapGesture = useMemo(
+    () =>
+      Gesture.Tap()
+        .numberOfTaps(2)
+        .onEnd((_event, success) => {
+          if (success) runOnJS(reset)();
+        }),
+    [reset],
+  );
+  const backdropTapGesture = useMemo(
+    () =>
+      Gesture.Tap()
+        .numberOfTaps(1)
+        .onEnd((event, success) => {
+          if (!success || !fittedContent || !viewport || !onPressOutsideContent) return;
+          const isInside = isPointInsideTransformedContent({
+            point: { x: event.x, y: event.y },
+            transform: {
+              scale: scale.value,
+              x: translateX.value,
+              y: translateY.value,
+            },
+            fittedContent,
+            viewport,
+          });
+          if (!isInside) runOnJS(onPressOutsideContent)();
+        }),
+    [fittedContent, onPressOutsideContent, scale, translateX, translateY, viewport],
+  );
+  const tapGesture = useMemo(
+    () => Gesture.Exclusive(doubleTapGesture, backdropTapGesture),
+    [backdropTapGesture, doubleTapGesture],
+  );
+  const transformGesture = useMemo(
     () => Gesture.Simultaneous(panGesture, pinchGesture),
     [panGesture, pinchGesture],
+  );
+  const gesture = useMemo(
+    () => Gesture.Exclusive(transformGesture, tapGesture),
+    [tapGesture, transformGesture],
   );
 
   const zoomFromCenter = useCallback(
     (factor: number) => {
       if (!fittedContent || !viewport) return;
       const next = zoomContentAtPoint({
-        transform: { scale: scale.value, x: translateX.value, y: translateY.value },
+        transform: {
+          scale: scale.value,
+          x: translateX.value,
+          y: translateY.value,
+        },
         scale: scale.value * factor,
         focalPoint: { x: viewport.width / 2, y: viewport.height / 2 },
         fittedContent,
@@ -145,7 +235,9 @@ export function ZoomableViewport({
   const translationStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: translateX.value }, { translateY: translateY.value }],
   }));
-  const scaleStyle = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+  const scaleStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
   const frameStyle = useMemo(
     () => [
       styles.contentFrame,

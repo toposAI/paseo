@@ -1,14 +1,16 @@
 import { router, useLocalSearchParams } from "expo-router";
-import type { PluginSurfaceProps, PluginTheme } from "@getpaseo/plugin";
-import { ChevronDown, X } from "lucide-react-native";
-import { useCallback, useMemo, useRef, useState, type ComponentType } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import type { PluginScreenParams, PluginScreenProps } from "@getpaseo/plugin/client";
+import type { PluginTheme } from "@getpaseo/plugin";
+import { X } from "lucide-react-native";
+import { useCallback, useMemo, type ComponentType } from "react";
+import { Pressable, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { HeaderIconBadge } from "@/components/headers/header-icon-badge";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
+import { SidebarMenuToggle } from "@/components/headers/menu-header";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { ScreenTitle } from "@/components/headers/screen-title";
-import { HostPicker } from "@/components/hosts/host-picker";
+import { HostFilter } from "@/components/hosts/host-filter";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
@@ -16,17 +18,28 @@ import type { ShortcutKey } from "@/utils/format-shortcut";
 import { usePluginHostNavigation } from "./host-navigation";
 import { resolvePluginIcon } from "./icons";
 import { toPluginTheme } from "./theme";
-import { useInstalledPlugin, usePluginInstallations } from "./registry";
-import { buildPluginSurfaceRoute } from "./routes";
-import { rememberPluginContributionHost } from "./contribution-host";
+import {
+  pluginRegistry,
+  useInstalledPlugin,
+  usePluginCatalogStatus,
+  usePluginInstallations,
+} from "./registry";
+import { buildPluginSurfaceRoute, pluginScreenParamsFromRoute } from "./routes";
+import {
+  legacySidebarItemHostKey,
+  pluginScreensHostKey,
+  rememberPluginContributionHost,
+} from "./contribution-host";
 import { SurfaceErrorBoundary } from "./surface-error-boundary";
-import { createPluginSurfaceRuntime } from "./surface-runtime";
-import { PluginRuntimeBoundary } from "./runtime-boundary";
+import { PluginInstallationProvider } from "./installation-provider";
 import {
   getPluginSurfaceContributionServerIds,
+  resolvePluginScreenTitle,
   resolvePluginSurfaceContribution,
   type PluginSurfaceContributionIdentity,
 } from "./surface-contribution";
+import { resolveSurfaceNoticeKind, type SurfaceNoticeKind } from "./surface-notice";
+import { resolvePluginPlatform } from "./platform";
 
 const EMPTY_SHORTCUT_KEYS: ShortcutKey[] = [];
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -34,7 +47,6 @@ const pluginThemeMapping = (theme: Theme) => ({
   theme: toPluginTheme(theme),
 });
 const ThemedX = withUnistyles(X);
-const ThemedChevronDown = withUnistyles(ChevronDown);
 
 function routeParam(value: string | string[] | undefined): string {
   return typeof value === "string" ? value : "";
@@ -54,44 +66,40 @@ const ThemedPluginHeaderIcon = withUnistyles(PluginHeaderIcon);
 
 function SurfaceRenderer({
   Surface,
-  runtime,
   plugin,
   layout,
   host,
+  params,
   theme,
 }: {
-  Surface: ComponentType<PluginSurfaceProps>;
-  runtime: NonNullable<ReturnType<typeof createPluginSurfaceRuntime>>;
+  Surface: ComponentType<PluginScreenProps>;
   plugin: NonNullable<ReturnType<typeof useInstalledPlugin>>;
-  layout: PluginSurfaceProps["layout"];
-  host: PluginSurfaceProps["host"];
+  layout: PluginScreenProps["layout"];
+  host: PluginScreenProps["host"];
+  params: PluginScreenParams;
   theme: PluginTheme;
 }) {
   const navigation = usePluginHostNavigation(host.id);
   return (
-    <PluginRuntimeBoundary plugin={plugin} runtime={runtime}>
-      <Surface theme={theme} host={host} layout={layout} navigation={navigation} />
-    </PluginRuntimeBoundary>
+    <PluginInstallationProvider plugin={plugin}>
+      <Surface theme={theme} host={host} layout={layout} navigation={navigation} params={params} />
+    </PluginInstallationProvider>
   );
 }
 
 const ThemedSurfaceRenderer = withUnistyles(SurfaceRenderer);
 
-function resolvePlatform(): PluginSurfaceProps["layout"]["platform"] {
-  if (Platform.OS === "ios") return "ios";
-  if (Platform.OS === "android") return "android";
-  return "web";
-}
-
-function PluginHostSwitcher({
+function PluginHostFilter({
   serverId,
   pluginId,
   identity,
+  params,
   serverIds,
 }: {
   serverId: string;
   pluginId: string;
   identity: PluginSurfaceContributionIdentity;
+  params: PluginScreenParams;
   serverIds: string[];
 }) {
   const allHosts = useHosts();
@@ -99,69 +107,79 @@ function PluginHostSwitcher({
     () => allHosts.filter((host) => serverIds.includes(host.serverId)),
     [allHosts, serverIds],
   );
-  const [open, setOpen] = useState(false);
-  const anchorRef = useRef<View | null>(null);
-  const selectedLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   const selectHost = useCallback(
     (nextServerId: string) => {
-      rememberPluginContributionHost(`${pluginId}/${identity.kind}/${identity.id}`, nextServerId);
-      router.replace(buildPluginSurfaceRoute(nextServerId, pluginId, identity));
+      // A legacy row remembers its own host; a screen's host carries to all the plugin's items.
+      rememberPluginContributionHost(
+        identity.kind === "sidebar"
+          ? legacySidebarItemHostKey(pluginId, identity.id)
+          : pluginScreensHostKey(pluginId),
+        nextServerId,
+      );
+      router.replace(buildPluginSurfaceRoute(nextServerId, pluginId, identity, params));
     },
-    [identity, pluginId],
+    [identity, params, pluginId],
   );
-  const openPicker = useCallback(() => setOpen(true), []);
   const show = serverIds.length > 1 && hosts.length > 1;
   if (!show) return null;
 
   return (
-    <HostPicker
+    <HostFilter
       hosts={hosts}
-      value={serverId}
-      onSelect={selectHost}
-      open={open}
-      onOpenChange={setOpen}
-      anchorRef={anchorRef}
-      title="Choose plugin host"
-      desktopPlacement="bottom-start"
-    >
-      <View ref={anchorRef} collapsable={false}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`Plugin host: ${selectedLabel}`}
-          testID="plugin-host-switcher"
-          onPress={openPicker}
-          style={styles.hostSwitcher}
-        >
-          <Text numberOfLines={1} style={styles.hostSwitcherText}>
-            {selectedLabel}
-          </Text>
-          <ThemedChevronDown size={14} uniProps={mutedColorMapping} />
+      selectedHost={serverId}
+      onSelectHost={selectHost}
+      includeAllHost={false}
+      triggerTestID="plugin-host-filter-trigger"
+    />
+  );
+}
+
+const NOTICE_TEXT: Record<SurfaceNoticeKind, string> = {
+  loading: "プラグインを読み込み中…",
+  failed: "プラグインを読み込めませんでした。",
+  offline: "プラグインのホストに接続できません。",
+  unavailable: "このプラグイン画面は利用できません。",
+};
+
+function SurfaceNotice({ kind, onRetry }: { kind: SurfaceNoticeKind; onRetry: () => void }) {
+  const canRetry = kind === "loading" || kind === "failed";
+  return (
+    <View style={styles.notice} testID={`plugin-surface-${kind}`}>
+      <Text style={kind === "loading" ? styles.noticeText : styles.errorText}>
+        {NOTICE_TEXT[kind]}
+      </Text>
+      {canRetry ? (
+        <Pressable accessibilityRole="button" onPress={onRetry} testID="plugin-surface-retry">
+          <Text style={styles.retryText}>再試行</Text>
         </Pressable>
-      </View>
-    </HostPicker>
+      ) : null}
+    </View>
   );
 }
 
 export function PluginSurfaceScreen() {
-  const params = useLocalSearchParams<{
+  const routeParams = useLocalSearchParams<{
     serverId?: string | string[];
     pluginId?: string | string[];
     contributionKind?: string | string[];
     contributionId?: string | string[];
   }>();
-  const serverId = routeParam(params.serverId);
-  const pluginId = routeParam(params.pluginId);
-  const contributionKind = routeParam(params.contributionKind);
-  const contributionId = routeParam(params.contributionId);
+  const serverId = routeParam(routeParams.serverId);
+  const pluginId = routeParam(routeParams.pluginId);
+  const contributionKind = routeParam(routeParams.contributionKind);
+  const contributionId = routeParam(routeParams.contributionId);
+  const paramsKey = JSON.stringify(pluginScreenParamsFromRoute(routeParams));
+  // Keyed by content: the route hands back a new object on every render.
+  const params = useMemo<PluginScreenParams>(() => JSON.parse(paramsKey), [paramsKey]);
   const identity = useMemo<PluginSurfaceContributionIdentity | null>(() => {
     if (contributionKind !== "sidebar" && contributionKind !== "surface") return null;
     return { kind: contributionKind, id: contributionId };
   }, [contributionId, contributionKind]);
   const plugin = useInstalledPlugin(serverId, pluginId);
+  const catalogStatus = usePluginCatalogStatus(serverId);
   const installations = usePluginInstallations(pluginId);
   const hosts = useHosts();
   const client = useHostRuntimeClient(serverId);
-  const runtime = useMemo(() => createPluginSurfaceRuntime(client, pluginId), [client, pluginId]);
   const compact = useIsCompactFormFactor();
   const { sidebarItem, surface } = useMemo(
     () => resolvePluginSurfaceContribution(plugin, identity),
@@ -173,23 +191,32 @@ export function PluginSurfaceScreen() {
       identity ? getPluginSurfaceContributionServerIds(installations, pluginId, identity) : [],
     [identity, installations, pluginId],
   );
-  const title = sidebarItem?.title ?? surface?.id ?? (pluginId || "Plugin");
+  const title = useMemo(
+    () =>
+      surface
+        ? resolvePluginScreenTitle(surface, sidebarItem, params)
+        : (sidebarItem?.title ?? "プラグイン"),
+    [params, sidebarItem, surface],
+  );
   const Icon = sidebarItem ? resolvePluginIcon(sidebarItem.icon) : null;
   const close = useCallback(() => {
     if (router.canGoBack()) router.back();
     else router.replace(`/h/${encodeURIComponent(serverId)}`);
   }, [serverId]);
-  const layout = useMemo(() => ({ compact, platform: resolvePlatform() }), [compact]);
+  const retryCatalog = useCallback(() => pluginRegistry.retryCatalog(serverId), [serverId]);
+  const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const headerLeft = useMemo(
     () => (
       <>
+        {/* 左サイドバーを畳める(確認箱の3画面表示で幅を空ける。他の画面と同じ開閉ボタン) */}
+        <SidebarMenuToggle />
         {Icon ? (
           <HeaderIconBadge>
             <ThemedPluginHeaderIcon Icon={Icon} uniProps={mutedColorMapping} />
           </HeaderIconBadge>
         ) : null}
-        <ScreenTitle>{title}</ScreenTitle>
+        <ScreenTitle testID="plugin-surface-title">{title}</ScreenTitle>
       </>
     ),
     [Icon, title],
@@ -198,10 +225,11 @@ export function PluginSurfaceScreen() {
     () => (
       <>
         {identity ? (
-          <PluginHostSwitcher
+          <PluginHostFilter
             serverId={serverId}
             pluginId={pluginId}
             identity={identity}
+            params={params}
             serverIds={contributionServerIds}
           />
         ) : null}
@@ -217,14 +245,14 @@ export function PluginSurfaceScreen() {
         </HeaderToggleButton>
       </>
     ),
-    [close, contributionServerIds, identity, pluginId, serverId],
+    [close, contributionServerIds, identity, params, pluginId, serverId],
   );
 
   return (
     <View style={styles.screen}>
       <ScreenHeader left={headerLeft} right={headerRight} />
       <View style={styles.body}>
-        {plugin && surface && runtime ? (
+        {plugin && surface && client ? (
           <SurfaceErrorBoundary
             key={`${serverId}/${pluginId}/${identity?.kind}/${contributionId}`}
             installation={plugin}
@@ -232,17 +260,18 @@ export function PluginSurfaceScreen() {
           >
             <ThemedSurfaceRenderer
               Surface={surface.Component}
-              runtime={runtime}
               plugin={plugin}
               host={host}
               layout={layout}
+              params={params}
               uniProps={pluginThemeMapping}
             />
           </SurfaceErrorBoundary>
         ) : (
-          <Text style={styles.errorText}>
-            {plugin && surface ? "Plugin host is offline." : "This plugin surface is unavailable."}
-          </Text>
+          <SurfaceNotice
+            kind={resolveSurfaceNoticeKind({ plugin, surface, catalogStatus })}
+            onRetry={retryCatalog}
+          />
         )}
       </View>
     </View>
@@ -257,23 +286,19 @@ const styles = StyleSheet.create((theme) => ({
   body: {
     flex: 1,
   },
+  notice: {
+    padding: theme.spacing[4],
+    gap: theme.spacing[2],
+    alignItems: "flex-start",
+  },
+  noticeText: {
+    color: theme.colors.foregroundMuted,
+  },
   errorText: {
     color: theme.colors.statusDanger,
-    padding: theme.spacing[4],
   },
-  hostSwitcher: {
-    maxWidth: 180,
-    minHeight: 32,
-    paddingHorizontal: theme.spacing[2],
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.surface1,
-  },
-  hostSwitcherText: {
-    flexShrink: 1,
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
+  retryText: {
+    color: theme.colors.foreground,
+    textDecorationLine: "underline",
   },
 }));

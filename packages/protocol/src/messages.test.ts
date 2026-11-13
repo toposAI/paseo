@@ -1,5 +1,8 @@
 import { describe, expect, test } from "vitest";
 import {
+  AgentTimelineItemPayloadSchema,
+  ChatImageRequestSchema,
+  ChatImageResponseSchema,
   FileExplorerRequestSchema,
   PaseoWorktreeArchiveRequestSchema,
   parseServerInfoStatusPayload,
@@ -344,6 +347,21 @@ describe("agent detach RPC", () => {
     }
     expect(parsed.features?.importSessionWorkspaceTarget).toBe(true);
   });
+
+  test("parses the session import search feature gate", () => {
+    const parsed = parseServerInfoStatusPayload({
+      status: "server_info",
+      serverId: "srv-test",
+      features: {
+        importSessionSearch: true,
+      },
+    });
+
+    if (!parsed) {
+      throw new Error("Expected server info payload to parse");
+    }
+    expect(parsed.features?.importSessionSearch).toBe(true);
+  });
 });
 
 describe("agent setting action responses", () => {
@@ -419,6 +437,50 @@ describe("file explorer request compatibility", () => {
       requestId: "req-new",
       acceptBinary: true,
     });
+  });
+});
+
+describe("chat image request and response", () => {
+  test("request parses and round-trips through the inbound union", () => {
+    const request = {
+      type: "chat_image_request",
+      url: "https://example.com/item.png",
+      requestId: "req-image",
+    };
+    expect(ChatImageRequestSchema.parse(request)).toEqual(request);
+    expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+    expect(SessionInboundMessageSchema.safeParse({ ...request, url: undefined }).success).toBe(
+      false,
+    );
+  });
+
+  test("response parses for ok, direct and error statuses", () => {
+    const base = {
+      type: "chat_image_response",
+      payload: { requestId: "req-image", url: "https://example.com/item.png" },
+    };
+    const ok = {
+      ...base,
+      payload: { ...base.payload, status: "ok", data: "iVBORw0KGgo=", mimeType: "image/png" },
+    };
+    expect(ChatImageResponseSchema.parse(ok)).toEqual(ok);
+    expect(SessionOutboundMessageSchema.parse(ok)).toEqual(ok);
+
+    const direct = { ...base, payload: { ...base.payload, status: "direct", reason: "disabled" } };
+    expect(SessionOutboundMessageSchema.parse(direct)).toEqual(direct);
+
+    const error = {
+      ...base,
+      payload: { ...base.payload, status: "error", reason: "rate_limited" },
+    };
+    expect(SessionOutboundMessageSchema.parse(error)).toEqual(error);
+
+    expect(
+      SessionOutboundMessageSchema.safeParse({
+        ...base,
+        payload: { ...base.payload, status: "missing" },
+      }).success,
+    ).toBe(false);
   });
 });
 
@@ -504,4 +566,31 @@ describe("viewed timeline subscription messages", () => {
       },
     });
   });
+});
+
+test("agent messages are an optional semantic payload on existing tool rows", () => {
+  const legacy = {
+    type: "tool_call",
+    callId: "delivery",
+    name: "agent_message",
+    status: "completed",
+    error: null,
+    detail: { type: "plain_text", text: "Done" },
+  };
+  const agentMessage = {
+    event: "finished",
+    sender: { id: "server::worker", title: "Reviewer" },
+    text: "Done",
+  };
+  expect(AgentTimelineItemPayloadSchema.parse(legacy)).toEqual(legacy);
+  expect(AgentTimelineItemPayloadSchema.parse({ ...legacy, agentMessage })).toEqual({
+    ...legacy,
+    agentMessage,
+  });
+  expect(
+    AgentTimelineItemPayloadSchema.safeParse({
+      ...legacy,
+      agentMessage: { ...agentMessage, sender: { id: 42 } },
+    }).success,
+  ).toBe(false);
 });

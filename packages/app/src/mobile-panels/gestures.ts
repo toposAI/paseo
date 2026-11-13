@@ -9,7 +9,13 @@ import { canBeginMobilePanelGesture, isMobilePanelGestureCurrent } from "./model
 import { useMobilePanelsRuntime } from "./provider";
 import { resolveMobilePanelGestureIntent } from "./gesture-intent";
 
-const MOBILE_WEB_EDGE_SWIPE_WIDTH = 32;
+// Narrower than the composer's text inset (~28px) so a touch at the left end of a line is not
+// claimed as a sidebar swipe (it moved the caret to the previous line on the 139 app).
+const MOBILE_WEB_EDGE_SWIPE_WIDTH = 24;
+// Opening the thread list from the edge commits on a short or slow drag; the stock thresholds
+// (a third of the screen or a fast flick) cancelled most thumb swipes.
+const OPEN_AGENT_LIST_COMMIT_FRACTION = 0.12;
+const OPEN_AGENT_LIST_COMMIT_VELOCITY = 150;
 
 function isCurrentSelection(startedRevision: number): boolean {
   return usePanelStore.getState().mobilePanel.revision === startedRevision;
@@ -95,13 +101,15 @@ export function useOpenAgentListGesture(enabled: boolean) {
           }
         })
         .onStart(() => {
-          startedRevision.value = beginGesture({ origin: "agent", preview: "agent-list" });
+          startedRevision.value = beginGesture({ origin: "agent" });
         })
         .onUpdate((event) => {
           updateGesture(startedRevision.value, -event.translationX / windowWidth);
         })
         .onEnd((event, success) => {
-          const shouldOpen = event.translationX > windowWidth / 3 || event.velocityX > 500;
+          const shouldOpen =
+            event.translationX > windowWidth * OPEN_AGENT_LIST_COMMIT_FRACTION ||
+            event.velocityX > OPEN_AGENT_LIST_COMMIT_VELOCITY;
           const result = finishGesture({
             startedRevision: startedRevision.value,
             target: shouldOpen ? "agent-list" : "agent",
@@ -188,7 +196,6 @@ export function useCloseAgentListGesture() {
         .onStart(() => {
           startedRevision.value = beginGesture({
             origin: "agent-list",
-            preview: "agent-list",
           });
         })
         .onUpdate((event) => {
@@ -290,7 +297,6 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
         .onStart(() => {
           startedRevision.value = beginGesture({
             origin: "agent",
-            preview: "file-explorer",
           });
         })
         .onUpdate((event) => {
@@ -386,7 +392,6 @@ export function useCloseFileExplorerGesture() {
         .onStart(() => {
           startedRevision.value = beginGesture({
             origin: "file-explorer",
-            preview: "file-explorer",
           });
         })
         .onUpdate((event) => {

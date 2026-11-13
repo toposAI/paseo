@@ -19,12 +19,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, type Href } from "expo-router";
 import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
-import { ChevronDown } from "lucide-react-native";
+import { ChevronDown, Layers } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import invariant from "tiny-invariant";
 import { SidebarMenuToggle } from "@/components/headers/menu-header";
+import { useToposKeyboardOpen } from "@/composer/topos-keyboard";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { ScreenTitle } from "@/components/headers/screen-title";
 import { HostBadge } from "@/hosts/host-badge";
@@ -41,6 +42,7 @@ import { WorkspaceActions } from "@/git/workspace-actions";
 import { WorkspaceOpenInEditorButton } from "@/workspace/open-in-editor/button";
 import { WorkspaceScriptsButton } from "@/screens/workspace/workspace-scripts-button";
 import { ImportSessionSheet } from "@/components/import-session-sheet";
+import { useNavigateToImportedAgent } from "@/hooks/use-import-session";
 import { useToast } from "@/contexts/toast-context";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
@@ -90,6 +92,7 @@ import { normalizeWorkspaceTabTarget, workspaceTabTargetsEqual } from "@/workspa
 import { useVisibleAgentIds } from "./visible-agent-ids";
 import {
   getHostRuntimeStore,
+  useHostRegistryLoaded,
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
   useHostRuntimeSnapshot,
@@ -102,6 +105,10 @@ import {
   useWorkspaceSetupStore,
 } from "@/stores/workspace-setup-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
+import {
+  forgetLastWorkspaceSelection,
+  getLastWorkspaceSelection,
+} from "@/stores/navigation-active-workspace-store";
 import { useWorkspaceTerminalSessionRetention } from "@/terminal/hooks/use-workspace-terminal-session-retention";
 import type { CheckoutStatusPayload } from "@/git/use-status-query";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -196,6 +203,7 @@ import {
   WorkspaceHeaderMenuDesktop,
   WorkspaceHeaderMenuMobile,
 } from "@/screens/workspace/workspace-header-menu";
+import { PluginHeaderButtons } from "@/plugins";
 import {
   createWorkspaceFileTabTarget,
   normalizeWorkspaceFileLocation,
@@ -204,7 +212,9 @@ import {
 } from "@/workspace/file-open";
 import { RenderProfile } from "@/utils/render-profiler";
 import { useWorkspaceCheckoutStatus } from "@/screens/workspace/use-workspace-checkout-status";
-import { useHasPullRequest } from "@/panels/pull-request";
+import { useHasPullRequest, usePullRequestAutoAdd } from "@/panels/pull-request";
+import { usePluginAutoOpenPanels } from "@/plugins/workspace-panels/auto-open";
+import { PluginEdgeSwipeStrip, PluginWorkspaceBands } from "@/plugins/workspace-panels/entry-views";
 
 const WORKSPACE_FLOATING_PANEL_PORTAL_HOST_PREFIX = "workspace-floating-panels";
 const EMPTY_UI_TABS: WorkspaceTab[] = [];
@@ -245,6 +255,7 @@ function buildWorkspaceFileLocation(
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedLayers = withUnistyles(Layers);
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
@@ -255,13 +266,11 @@ interface WorkspaceScreenProps {
   workspaceId: string;
   isRouteFocused?: boolean;
   recoveryRequested?: boolean;
-  recoveryAgentId?: string | null;
 }
 
 type WorkspaceScreenContentProps = WorkspaceScreenProps & {
   isRouteFocused: boolean;
   recoveryRequested: boolean;
-  recoveryAgentId: string | null;
 };
 
 function trimNonEmpty(value: string | null | undefined): string | null {
@@ -420,6 +429,8 @@ interface MobileWorkspaceTabSwitcherProps {
   onCloseTabsAbove: (tabId: string) => Promise<void> | void;
   onCloseTabsBelow: (tabId: string) => Promise<void> | void;
   onCloseOtherTabs: (tabId: string) => Promise<void> | void;
+  /** Topos phone layout: no tab row, just a small header button that opens the same switcher. */
+  compact?: boolean;
 }
 
 function MobileActiveTabTrigger({
@@ -655,6 +666,7 @@ const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitcher({
   onCloseTabsAbove,
   onCloseTabsBelow,
   onCloseOtherTabs,
+  compact = false,
 }: MobileWorkspaceTabSwitcherProps) {
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
@@ -734,6 +746,35 @@ const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitcher({
     ],
   );
 
+  if (compact) {
+    return (
+      <>
+        <Pressable
+          ref={anchorRef}
+          testID="workspace-tab-switcher-compact-trigger"
+          accessibilityRole="button"
+          accessibilityLabel={t("workspace.tabs.switcher.trigger", { count: tabs.length })}
+          style={styles.compactSwitcherButton}
+          onPress={handleOpenSwitcher}
+        >
+          <ThemedLayers size={18} uniProps={mutedColorMapping} />
+        </Pressable>
+        <Combobox
+          options={tabSwitcherOptions}
+          value={activeTabKey}
+          onSelect={onSelectSwitcherTab}
+          searchable={false}
+          title={t("workspace.tabs.switcher.title")}
+          searchPlaceholder={t("workspace.tabs.switcher.searchPlaceholder")}
+          open={isOpen}
+          onOpenChange={setIsOpen}
+          anchorRef={anchorRef}
+          renderOption={renderTabOption}
+        />
+      </>
+    );
+  }
+
   return (
     <View style={styles.mobileTabsRow} testID="workspace-tabs-row">
       <Pressable
@@ -781,6 +822,7 @@ interface MobileMountedTabSlotProps {
   isWorkspaceFocused: boolean;
   isPaneFocused: boolean;
   paneId: string | null;
+  onFocusPane: (paneId: string) => void;
   buildPaneContentModel: (input: {
     paneId: string | null;
     tab: WorkspaceTabDescriptor;
@@ -793,6 +835,7 @@ const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
   isWorkspaceFocused,
   isPaneFocused,
   paneId,
+  onFocusPane,
   buildPaneContentModel,
 }: MobileMountedTabSlotProps) {
   const content = useMemo(
@@ -803,15 +846,21 @@ const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
       }),
     [buildPaneContentModel, paneId, tabDescriptor],
   );
+  const handleTouch = useCallback(() => {
+    if (!isPaneFocused && paneId) onFocusPane(paneId);
+    return false;
+  }, [isPaneFocused, onFocusPane, paneId]);
 
   return (
     <RenderProfile id={`MobileMountedTabSlot:${tabDescriptor.kind}:${tabDescriptor.tabId}`}>
       <RetainedPanel active={isVisible} style={styles.mobileMountedTabSlot}>
-        <WorkspacePaneContent
-          content={content}
-          isWorkspaceFocused={isWorkspaceFocused}
-          isPaneFocused={isPaneFocused}
-        />
+        <View style={styles.mobileMountedTabSlot} onStartShouldSetResponderCapture={handleTouch}>
+          <WorkspacePaneContent
+            content={content}
+            isWorkspaceFocused={isWorkspaceFocused}
+            isPaneFocused={isPaneFocused}
+          />
+        </View>
       </RetainedPanel>
     </RenderProfile>
   );
@@ -849,7 +898,6 @@ export const WorkspaceScreen = memo(function WorkspaceScreen({
   workspaceId,
   isRouteFocused,
   recoveryRequested,
-  recoveryAgentId,
 }: WorkspaceScreenProps) {
   const navigationFocused = useIsFocused();
   useEffect(() => {
@@ -864,7 +912,6 @@ export const WorkspaceScreen = memo(function WorkspaceScreen({
       workspaceId={workspaceId}
       isRouteFocused={isRouteFocused ?? navigationFocused}
       recoveryRequested={recoveryRequested ?? false}
-      recoveryAgentId={recoveryAgentId ?? null}
     />
   );
 });
@@ -1078,6 +1125,8 @@ interface RenderWorkspaceContentInput {
   focusedPaneTabDescriptorMap: Map<string, WorkspaceTabDescriptor>;
   isRouteFocused: boolean;
   focusedPaneId: string | null;
+  paneFocusSuspended: boolean;
+  onFocusPane: (paneId: string) => void;
   buildMobilePaneContentModel: (input: {
     paneId: string | null;
     tab: WorkspaceTabDescriptor;
@@ -1094,6 +1143,8 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
     focusedPaneTabDescriptorMap,
     isRouteFocused,
     focusedPaneId,
+    paneFocusSuspended,
+    onFocusPane,
     buildMobilePaneContentModel,
   } = input;
 
@@ -1133,8 +1184,9 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
         tabDescriptor={tabDescriptor}
         isVisible={isRouteFocused && tabId === activeTabDescriptor.tabId}
         isWorkspaceFocused={isRouteFocused}
-        isPaneFocused={tabId === activeTabDescriptor.tabId}
+        isPaneFocused={!paneFocusSuspended && tabId === activeTabDescriptor.tabId}
         paneId={focusedPaneId}
+        onFocusPane={onFocusPane}
         buildPaneContentModel={buildMobilePaneContentModel}
       />
     );
@@ -1235,6 +1287,25 @@ function useWorkspaceRouteActions(normalizedServerId: string): {
     handleManageHost,
     handleDismissMissingWorkspace,
   };
+}
+
+/**
+ * The host index restores the remembered workspace before the list is fetched; once the list
+ * proves it gone, forget it and fall back to the default route instead of a dead end.
+ */
+function useForgetMissingRememberedWorkspace(
+  kind: WorkspaceRouteState["kind"],
+  serverId: string,
+  workspaceId: string,
+): void {
+  const router = useRouter();
+  useEffect(() => {
+    if (kind !== "missing") return;
+    const remembered = getLastWorkspaceSelection();
+    if (remembered?.serverId !== serverId || remembered.workspaceId !== workspaceId) return;
+    forgetLastWorkspaceSelection(remembered);
+    router.replace(buildHostRootRoute(serverId) as Href);
+  }, [kind, router, serverId, workspaceId]);
 }
 
 function useResolvedWorkspaceRouteState(input: {
@@ -1519,12 +1590,12 @@ function useLastMainPane(input: {
   return lastMainPaneRef;
 }
 
+// oxlint-disable-next-line complexity -- pre-existing at 989c5b701 (integ merge); not touched here
 function WorkspaceScreenContent({
   serverId,
   workspaceId,
   isRouteFocused,
   recoveryRequested,
-  recoveryAgentId,
 }: WorkspaceScreenContentProps) {
   const { t } = useTranslation();
   const _insets = useSafeAreaInsets();
@@ -1562,6 +1633,17 @@ function WorkspaceScreenContent({
   useWorkspaceTerminalSessionRetention({
     scopeKey: workspaceTerminalScopeKey,
   });
+
+  const hostRegistryLoaded = useHostRegistryLoaded();
+  useEffect(() => {
+    if (!normalizedServerId) return;
+    // hostRegistryLoaded is a dep (not just a read) so this re-acquires once the host
+    // registry finishes its async load — acquiring before then silently no-ops
+    // (host-runtime.ts's acquireDirectoryDemand returns early when directorySyncByServer
+    // has no entry yet) and normalizedServerId alone never changes to retry it.
+    const release = getHostRuntimeStore().acquireDirectoryDemand(normalizedServerId);
+    return release;
+  }, [normalizedServerId, hostRegistryLoaded]);
 
   const client = useHostRuntimeClient(normalizedServerId);
   const isConnected = useHostRuntimeIsConnected(normalizedServerId);
@@ -1650,7 +1732,6 @@ function WorkspaceScreenContent({
   const workspaceRecovery = useWorkspaceRecovery({
     serverId: normalizedServerId,
     workspaceId: normalizedWorkspaceId,
-    agentId: recoveryAgentId,
     enabled: shouldInspectWorkspaceRecovery(
       hasHydratedWorkspaces,
       workspaceDescriptor,
@@ -1735,6 +1816,11 @@ function WorkspaceScreenContent({
     hasHydratedWorkspaces,
     recovery: workspaceRecovery.state,
   });
+  useForgetMissingRememberedWorkspace(
+    workspaceRouteState.kind,
+    normalizedServerId,
+    normalizedWorkspaceId,
+  );
   const workspaceHeaderCheckoutState = buildWorkspaceHeaderCheckoutState({
     isCheckoutStatusLoading,
     isError: checkoutQuery.isError,
@@ -1751,10 +1837,16 @@ function WorkspaceScreenContent({
     workspace: workspaceDescriptor,
     checkoutState: workspaceHeaderCheckoutState,
   });
+  const canDetectPullRequestTab = canDetectPullRequest(isRouteFocused, isGitCheckout, isMobile);
   const hasPullRequest = useHasPullRequest({
     serverId: normalizedServerId,
     cwd: workspaceDirectory,
-    enabled: canDetectPullRequest(isRouteFocused, isGitCheckout, isMobile),
+    enabled: canDetectPullRequestTab,
+  });
+  usePullRequestAutoAdd({
+    workspaceKey: persistenceKey,
+    hasPullRequest,
+    enabled: canDetectPullRequestTab,
   });
 
   const showMobileAgent = usePanelStore((state) => state.showMobileAgent);
@@ -1797,6 +1889,9 @@ function WorkspaceScreenContent({
 
   const workspaceLayout = useWorkspaceLayoutStore((state) =>
     persistenceKey ? (state.layoutByWorkspace[persistenceKey] ?? null) : null,
+  );
+  const unfocusedPaneId = useWorkspaceLayoutStore((state) =>
+    persistenceKey ? state.focusRestorationByWorkspace[persistenceKey]?.restorePaneId : undefined,
   );
   const explorerSidebarPaneId = useWorkspaceLayoutStore((state) =>
     persistenceKey ? selectExplorerSidebarPaneId(state, persistenceKey) : null,
@@ -1897,8 +1992,9 @@ function WorkspaceScreenContent({
       deriveWorkspacePaneState({
         layout: workspaceLayout,
         tabs: uiTabs,
+        paneId: workspaceLayout?.focusedPaneId ?? unfocusedPaneId,
       }),
-    [uiTabs, workspaceLayout],
+    [uiTabs, workspaceLayout, unfocusedPaneId],
   );
   const viewedTimelineSync = useSessionStore(
     (state) => state.sessions[normalizedServerId]?.viewedTimelineSync ?? null,
@@ -2055,6 +2151,20 @@ function WorkspaceScreenContent({
   const activeTabId = focusedPaneTabState.activeTabId;
   const activeTab = focusedPaneTabState.activeTab;
 
+  // スレを開いたら右カラムに出す面(プラグインの `autoOpen`。2026-10-30 ユーザー「PCは常時」)。
+  const autoOpenAgentId =
+    focusedPaneTabState.activeTab?.descriptor.target.kind === "agent"
+      ? focusedPaneTabState.activeTab.descriptor.target.agentId
+      : null;
+  usePluginAutoOpenPanels({
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+    agentId: autoOpenAgentId,
+    enabled: isRouteFocused,
+    // 並びの保存を読み終える前に入れると、読み込み後の内容で置き換わって消える(2026-10-30 出口レビュー1巡目)。
+    ready: hasHydratedWorkspaceLayoutStore,
+  });
+
   const tabs = useMemo<WorkspaceTabDescriptor[]>(
     () => focusedPaneTabState.tabs.map((tab) => tab.descriptor),
     [focusedPaneTabState.tabs],
@@ -2083,6 +2193,9 @@ function WorkspaceScreenContent({
     },
     [persistenceKey, selectWorkspaceTabInPane],
   );
+  // A "Show all" import can land in another workspace entirely; that
+  // agent has no tab here, so it opens its own workspace instead.
+  const navigateToImportedAgent = useNavigateToImportedAgent(normalizedServerId);
   const handleImportedAgent = useCallback(
     (agentId: string) => {
       if (!persistenceKey) {
@@ -3617,6 +3730,12 @@ function WorkspaceScreenContent({
     },
     [buildPaneContentModel],
   );
+  const handleFocusPane = useStableEvent(function handleFocusPane(paneId: string) {
+    if (!persistenceKey || paneFocusSuppressedRef.current) {
+      return;
+    }
+    focusWorkspacePane(persistenceKey, paneId);
+  });
   const content = renderWorkspaceContent({
     isMissingWorkspaceDirectory,
     activeTabDescriptor,
@@ -3626,6 +3745,8 @@ function WorkspaceScreenContent({
     focusedPaneTabDescriptorMap,
     isRouteFocused,
     focusedPaneId,
+    paneFocusSuspended: Boolean(unfocusedPaneId),
+    onFocusPane: handleFocusPane,
     buildMobilePaneContentModel,
   });
 
@@ -3650,13 +3771,6 @@ function WorkspaceScreenContent({
       })),
     [activeTabDescriptor?.tabId, closingTabIds, hoveredCloseTabKey, tabs],
   );
-
-  const handleFocusPane = useStableEvent(function handleFocusPane(paneId: string) {
-    if (!persistenceKey || paneFocusSuppressedRef.current) {
-      return;
-    }
-    focusWorkspacePane(persistenceKey, paneId);
-  });
 
   const handleSplitPane = useCallback(
     function handleSplitPane(input: {
@@ -3732,9 +3846,38 @@ function WorkspaceScreenContent({
     workspaceKey: persistenceKey,
   });
 
+  const toposChatStyleEnabled = useSettings((settings) => settings.toposChatStyle);
+  // Topos phone layout: the tab row is replaced by a small button in the header's top-right.
+  const toposTabsInHeader = toposChatStyleEnabled && isMobile && isWeb;
+  const headerTabSwitcher = toposTabsInHeader ? (
+    <MobileWorkspaceTabSwitcher
+      compact
+      tabs={tabs}
+      activeTabKey={activeTabKey}
+      activeTab={activeTabDescriptor}
+      tabSwitcherOptions={tabSwitcherOptions}
+      tabByKey={tabByKey}
+      normalizedServerId={normalizedServerId}
+      normalizedWorkspaceId={normalizedWorkspaceId}
+      onSelectSwitcherTab={handleSelectSwitcherTab}
+      onCopyResumeCommand={handleCopyResumeCommand}
+      onCopyAgentId={handleCopyAgentId}
+      onCopyTerminalId={handleCopyTerminalId}
+      onCopyFilePath={handleCopyFilePath}
+      onReloadAgent={handleReloadAgent}
+      onRenameTab={handleRenameTab}
+      onCloseTab={handleCloseTabById}
+      onCloseTabsAbove={handleCloseTabsToLeft}
+      onCloseTabsBelow={handleCloseTabsToRight}
+      onCloseOtherTabs={handleCloseOtherTabs}
+    />
+  ) : null;
+
   const headerRight = useMemo(
     () => (
       <View style={styles.headerRight}>
+        {headerTabSwitcher}
+        <PluginHeaderButtons serverId={normalizedServerId} workspaceId={normalizedWorkspaceId} />
         {!isMobile && workspaceDescriptor && workspaceDescriptor.scripts.length > 0 ? (
           <WorkspaceScriptsButton
             serverId={normalizedServerId}
@@ -3782,6 +3925,8 @@ function WorkspaceScreenContent({
       </View>
     ),
     [
+      // oxlint-disable-next-line react-hooks/exhaustive-deps -- pre-existing at 989c5b701 (integ merge)
+      headerTabSwitcher,
       isMobile,
       workspaceDescriptor,
       normalizedServerId,
@@ -3800,6 +3945,7 @@ function WorkspaceScreenContent({
     ],
   );
 
+  const toposKeyboardOpen = useToposKeyboardOpen(toposChatStyleEnabled && isMobile && isWeb);
   const showScreenHeader = useMemo(
     () => shouldShowWorkspaceScreenHeader({ isFocusModeEnabled, isMobile }),
     [isFocusModeEnabled, isMobile],
@@ -4013,9 +4159,9 @@ function WorkspaceScreenContent({
 
   const workspaceCenterColumn = (
     <View style={styles.centerColumn}>
-      {rendersDesktopSplitContent ? null : renderWorkspaceScreenHeader()}
+      {rendersDesktopSplitContent || toposKeyboardOpen ? null : renderWorkspaceScreenHeader()}
 
-      {isMobile ? (
+      {isMobile && !toposKeyboardOpen && !toposTabsInHeader ? (
         <MobileWorkspaceTabSwitcher
           tabs={tabs}
           activeTabKey={activeTabKey}
@@ -4066,7 +4212,23 @@ function WorkspaceScreenContent({
         </NewTabLauncherProvider>
       ) : null}
 
-      <View style={styles.centerContent}>{workspacePanelContent}</View>
+      {/* 窓口Bの入口(2026-10-30 ユーザー指示): 会話の上の帯と、狭い画面の右端スワイプ。
+          どちらもプラグインの面の `band` / `autoOpen.edgeSwipe` が指すスレにだけ出る。 */}
+      <PluginWorkspaceBands
+        serverId={normalizedServerId}
+        workspaceId={normalizedWorkspaceId}
+        agentId={autoOpenAgentId}
+      />
+      <View style={styles.centerContent}>
+        {workspacePanelContent}
+        {isMobile ? (
+          <PluginEdgeSwipeStrip
+            serverId={normalizedServerId}
+            workspaceId={normalizedWorkspaceId}
+            agentId={autoOpenAgentId}
+          />
+        ) : null}
+      </View>
     </View>
   );
 
@@ -4093,6 +4255,7 @@ function WorkspaceScreenContent({
           workspaceId={normalizedWorkspaceId}
           onClose={closeImportSheet}
           onImportedAgent={handleImportedAgent}
+          onImported={navigateToImportedAgent}
         />
         <WorkspaceTabRenameModal
           renamingTab={isRouteFocused ? renamingTab : null}
@@ -4156,7 +4319,7 @@ const styles = StyleSheet.create((theme) => ({
       md: "row",
     },
     alignItems: {
-      xs: "flex-start",
+      xs: "stretch",
       md: "center",
     },
     justifyContent: "flex-start",
@@ -4247,6 +4410,12 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   newTabTooltipShortcut: {},
+  compactSwitcherButton: {
+    width: 36,
+    height: 36,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   mobileTabsRow: {
     backgroundColor: theme.colors.surface0,
     borderBottomWidth: theme.borderWidth[1],

@@ -8,10 +8,23 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Paseo" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta
-      name="viewport"
-      content="width=device-width, initial-scale=1, shrink-to-fit=no, viewport-fit=cover"
-    />
+    <!--
+      No `viewport-fit=cover`: extending content under the status bar/home
+      indicator requires every screen to compensate with
+      `env(safe-area-inset-*)` (react-native-safe-area-context's
+      `insets.top`/`insets.bottom`), and that compensation was leaving a
+      large blank gap at the bottom of every screen in the standalone
+      home-screen app. Without `cover`, the browser keeps content out of
+      those areas itself and `env(safe-area-inset-*)` reports 0 everywhere,
+      so no explicit compensation is needed.
+    -->
+    <!--
+      Topos: `viewport-fit=cover` is back on purpose. The workspace (chat) screen does not add
+      `insets.bottom`, so with `cover` the chat runs to the bottom edge instead of leaving a blank
+      band above the home indicator. Screens that do add `insets.bottom` (settings, welcome, page
+      layout) get the inset padding back.
+    -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no, viewport-fit=cover" />
     <link rel="manifest" href="/manifest.json" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>%WEB_TITLE%</title>
@@ -42,8 +55,26 @@
       /* These styles make the root element full-height */
       #root {
         display: flex;
+        /* Pinned to the layout viewport's top-left instead of flowing in
+           `body`. iOS Safari focuses a text input by panning its internal
+           visualViewport (not by scrolling `body`, which `overflow: hidden`
+           already blocks), which shifts an in-flow `#root` off-screen until
+           the page is scrolled back. Fixed positioning keeps `#root` glued
+           to the viewport regardless of that pan; see
+           src/polyfills/visual-viewport-height.ts for the accompanying
+           scroll-reset. */
+        position: fixed;
+        top: 0;
+        left: 0;
         width: 100%;
+        /* var(--paseo-vvh) tracks window.visualViewport.height (set in
+           src/polyfills/visual-viewport-height.ts) so the app shell matches
+           the actually-visible area on iOS Safari/standalone, not the
+           layout viewport `height: 100%` resolves against. Falls back to
+           100% before the polyfill runs or on browsers without
+           visualViewport. */
         height: 100%;
+        height: var(--paseo-vvh, 100dvh);
         flex: 1;
         min-width: 0;
         min-height: 0;
@@ -68,6 +99,15 @@
       [tabindex],
       [contenteditable="true"] {
         -webkit-app-region: no-drag !important;
+      }
+
+      /* Electron does not clip app-region rectangles to scroll viewports.
+         Content-only viewports emit no window regions, including from their
+         controls. Visible controls here use normal DOM hit testing.
+         Use initial: Blink parses the explicit value none as no-drag. */
+      [data-window-content],
+      [data-window-content] * {
+        -webkit-app-region: initial !important;
       }
 
       /* Suppress the browser's default focus outline — it appears on mouse

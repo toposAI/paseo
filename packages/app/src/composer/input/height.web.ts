@@ -3,7 +3,7 @@ import type { RefObject } from "react";
 import type { ComposerHeightResult } from "./height.types";
 
 interface ComposerHeightArgs {
-  value: string;
+  getText: () => string;
   textareaRef: RefObject<HTMLElement | null>;
   minHeight: number;
   maxHeight: number;
@@ -32,15 +32,15 @@ const COPIED_STYLES = [
 ] as const;
 
 export function useComposerHeight({
-  value,
+  getText,
   textareaRef,
   minHeight,
   maxHeight,
 }: ComposerHeightArgs): ComposerHeightResult {
   const [height, setHeight] = useState(minHeight);
   const heightRef = useRef(minHeight);
-  const paramsRef = useRef({ value, minHeight, maxHeight });
-  paramsRef.current = { value, minHeight, maxHeight };
+  const paramsRef = useRef({ getText, minHeight, maxHeight });
+  paramsRef.current = { getText, minHeight, maxHeight };
   const mirrorRef = useRef<HTMLTextAreaElement | null>(null);
 
   const setBoundedHeight = useCallback((nextHeight: number) => {
@@ -75,12 +75,17 @@ export function useComposerHeight({
     const mirror = document.createElement("textarea");
     mirror.setAttribute("aria-hidden", "true");
     mirror.setAttribute("tabindex", "-1");
+    mirror.setAttribute("inert", "");
     mirror.readOnly = true;
     mirror.rows = 1;
     Object.assign(mirror.style, {
       position: "absolute",
-      top: "0",
-      left: "0",
+      // Parked far off-screen: at (0,0) iOS caret dragging snapped to this hidden field (the caret
+      // jumped to the screen's top-left when dragged past the start of the real text).
+      top: "-10000px",
+      left: "-10000px",
+      userSelect: "none",
+      webkitUserSelect: "none",
       visibility: "hidden",
       pointerEvents: "none",
       overflow: "hidden",
@@ -92,7 +97,7 @@ export function useComposerHeight({
     });
     document.body.appendChild(mirror);
     mirrorRef.current = mirror;
-    measure(paramsRef.current.value);
+    measure(paramsRef.current.getText());
     return () => {
       mirror.remove();
       mirrorRef.current = null;
@@ -100,8 +105,8 @@ export function useComposerHeight({
   }, [measure]);
 
   useLayoutEffect(() => {
-    measure(value);
-  }, [maxHeight, minHeight, value, measure]);
+    measure(getText());
+  }, [maxHeight, minHeight, getText, measure]);
 
   useEffect(() => {
     const source = textareaRef.current;
@@ -111,7 +116,7 @@ export function useComposerHeight({
       const nextWidth = source.clientWidth;
       if (Math.abs(nextWidth - previousWidth) < 1) return;
       previousWidth = nextWidth;
-      measure(paramsRef.current.value);
+      measure(paramsRef.current.getText());
     });
     observer.observe(source);
     return () => observer.disconnect();

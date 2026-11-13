@@ -1,6 +1,6 @@
 import { type Command } from "commander";
 import { collectMultiple } from "../../utils/command-options.js";
-import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
+import { connectToDaemon } from "../../utils/client.js";
 import type {
   CommandOptions,
   SingleResult,
@@ -29,9 +29,20 @@ export const agentSendSchema: OutputSchema<AgentSendResult> = {
 
 export interface AgentSendOptions extends CommandOptions {
   wait?: boolean;
+  steer?: boolean;
+  interrupt?: boolean;
   image?: string[];
   prompt?: string;
   promptFile?: string;
+  systemNotify?: boolean;
+}
+
+// A person typing in a terminal has a TTY and is not running inside an agent. Agents' tools,
+// launchd jobs and scripts have neither, so their messages wait for the turn boundary.
+export function isHumanAtTerminal(): boolean {
+  if (process.env.PASEO_AGENT_ID?.trim()) return false;
+  // Any attached terminal stream counts, so `paseo send ... | jq` or `> log` typed by a person still interrupts.
+  return Boolean(process.stdout.isTTY || process.stderr.isTTY);
 }
 
 export function addSendOptions(cmd: Command): Command {
@@ -42,7 +53,19 @@ export function addSendOptions(cmd: Command): Command {
     .option("--prompt <text>", "Provide the message inline as a flag")
     .option("--prompt-file <path>", "Read the message from a UTF-8 text file")
     .option("--image <path>", "Attach image(s) to the message", collectMultiple, [])
-    .option("--no-wait", "Return immediately without waiting for completion");
+    .option("--no-wait", "Return immediately without waiting for completion")
+    .option(
+      "--steer",
+      "If the agent is mid-turn, deliver the message into the running turn instead of interrupting it",
+    )
+    .option(
+      "--interrupt",
+      "If the agent is mid-turn, interrupt it now. Default from a terminal you type in: interrupt; from agents, scripts and launchd: wait for the turn boundary",
+    )
+    .option(
+      "--system-notify",
+      "Deliver as a machine system notification: the agent receives the text, the chat timeline hides it. Automation only — refused for a person at a terminal",
+    );
 }
 
 /**
@@ -78,6 +101,7 @@ async function readImageFiles(
 
         return { data: buffer.toString("base64"), mimeType };
       } catch (err) {
+        if (err && typeof err === "object" && "code" in err) throw err;
         const message = err instanceof Error ? err.message : String(err);
         throw {
           code: "IMAGE_READ_ERROR",
@@ -128,6 +152,7 @@ async function resolvePromptInput(options: {
   try {
     return await readFile(resolve(promptFilePath), "utf8");
   } catch (err) {
+    if (err && typeof err === "object" && "code" in err) throw err;
     const message = err instanceof Error ? err.message : String(err);
     const error: CommandError = {
       code: "PROMPT_FILE_READ_ERROR",
@@ -166,8 +191,6 @@ export async function runSendCommand(
   options: AgentSendOptions,
   _command: Command,
 ): Promise<SingleResult<AgentSendResult>> {
-  const host = getDaemonHost({ host: options.host });
-
   // Validate arguments
   if (!agentIdArg || agentIdArg.trim().length === 0) {
     const error: CommandError = {
@@ -184,26 +207,37 @@ export async function runSendCommand(
     promptFile: options.promptFile,
   });
 
-  let client;
-  try {
-    client = await connectToDaemon({ host: options.host });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+  // Hidden deliveries must not be reachable from the channel a person types into: the message
+  // would leave no trace in the chat they are reading. Scripts, launchd jobs and agents' tools
+  // run without a TTY (and with PASEO_AGENT_ID), so automation is unaffected.
+  if (options.systemNotify && isHumanAtTerminal()) {
     const error: CommandError = {
-      code: "DAEMON_NOT_RUNNING",
-      message: `Cannot connect to daemon at ${host}: ${message}`,
-      details: "Start the daemon with: paseo daemon start",
+      code: "SYSTEM_NOTIFY_REFUSED",
+      message:
+        "--system-notify is for automation only (digest flush, child-finished notices, patrols); a person at a terminal cannot send a message the chat hides",
+      details: "Drop --system-notify to send a normal message.",
     };
     throw error;
   }
+
+  const client = await connectToDaemon({ target: options.daemonTarget });
 
   try {
     // Read image files if provided
     const images =
       options.image && options.image.length > 0 ? await readImageFiles(options.image) : undefined;
 
+    let activeTurnBehavior: "steer" | "interrupt" | undefined;
+    if (options.steer) activeTurnBehavior = "steer";
+    else if (options.interrupt || isHumanAtTerminal()) activeTurnBehavior = "interrupt";
+
     // Send the message
-    await client.sendAgentMessage(agentIdArg, promptInput, { images });
+    await client.sendAgentMessage(agentIdArg, promptInput, {
+      images,
+      sourceAgentId: process.env.PASEO_AGENT_ID?.trim() || undefined,
+      ...(activeTurnBehavior ? { activeTurnBehavior } : {}),
+      ...(options.systemNotify ? { systemNotify: true } : {}),
+    });
 
     // If --no-wait, return immediately
     if (options.wait === false) {

@@ -1,21 +1,34 @@
+import type { AudioEngine } from "@/audio";
 import { useMemo, useSyncExternalStore } from "react";
 import { QueryClient } from "@tanstack/react-query";
+import { createPaseoApi } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { startPluginClientSide } from "./composer-pills/lifecycle";
-import { evaluatePluginClientBundle } from "./evaluate";
+import { assertPluginCompatibility } from "@getpaseo/protocol/plugin-requirements";
+import { resolveAppVersion } from "@/utils/app-version";
+import { createPluginClientRuntime } from "./client-runtime";
+import { runPluginClientBundle } from "./evaluate";
 import type { InstalledPlugin } from "./types";
 
-interface CatalogPlugin {
-  id: string;
-  clientBundle: string;
-}
+type CatalogPlugin = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>[number];
 
-class PluginRegistry {
+/** idle = not requested yet. A host with no entry here has never been seen. */
+export type PluginCatalogStatus = "idle" | "loading" | "ready" | "failed" | "unsupported";
+
+export class PluginRegistry {
   private readonly byHost = new Map<string, InstalledPlugin[]>();
   private readonly listeners = new Set<() => void>();
   private snapshot: InstalledPlugin[] = [];
   private readonly disposed = new WeakSet<InstalledPlugin>();
   private readonly evaluationErrors = new Map<string, string>();
+  private readonly statuses = new Map<string, PluginCatalogStatus>();
+  private readonly retryHandlers = new Map<string, () => void>();
+
+  constructor(
+    private readonly dependencies: {
+      version: string | null;
+      createRuntime: typeof createPluginClientRuntime;
+    },
+  ) {}
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -23,6 +36,27 @@ class PluginRegistry {
   };
 
   getSnapshot = (): InstalledPlugin[] => this.snapshot;
+
+  getCatalogStatus = (serverId: string): PluginCatalogStatus =>
+    this.statuses.get(serverId) ?? "idle";
+
+  /** Marks a host's catalog as not (fully) known without discarding what is already installed. */
+  setCatalogStatus(serverId: string, status: PluginCatalogStatus): void {
+    if (this.getCatalogStatus(serverId) === status) return;
+    this.statuses.set(serverId, status);
+    for (const listener of this.listeners) listener();
+  }
+
+  registerRetry(serverId: string, retry: () => void): () => void {
+    this.retryHandlers.set(serverId, retry);
+    return () => {
+      if (this.retryHandlers.get(serverId) === retry) this.retryHandlers.delete(serverId);
+    };
+  }
+
+  retryCatalog(serverId: string): void {
+    this.retryHandlers.get(serverId)?.();
+  }
 
   getEvaluationError(serverId: string, pluginId: string): string | undefined {
     return this.evaluationErrors.get(`${serverId}/${pluginId}`);
@@ -33,8 +67,9 @@ class PluginRegistry {
     catalog: CatalogPlugin[],
     options: {
       replacePluginId?: string;
-      client?: DaemonClient;
-    } = {},
+      client: DaemonClient;
+      audio: Pick<AudioEngine, "play">;
+    },
   ): boolean {
     const previous = this.byHost.get(serverId) ?? [];
     const previousTimelineBundles = previous
@@ -45,7 +80,8 @@ class PluginRegistry {
         (plugin) =>
           plugin.id !== options.replacePluginId &&
           plugin.id === entry.id &&
-          plugin.clientBundle === entry.clientBundle,
+          plugin.clientBundle === entry.clientBundle &&
+          plugin.requirements?.paseo === entry.requirements?.paseo,
       );
       return existing ? [existing] : [];
     });
@@ -57,7 +93,10 @@ class PluginRegistry {
     }
     const installed = catalog.flatMap((entry) => {
       const key = `${serverId}/${entry.id}`;
+      let installation: InstalledPlugin | undefined;
       try {
+        if (!entry.clientBundle) return [];
+        assertPluginCompatibility({ ...entry, version: this.dependencies.version, runtime: "app" });
         const existing = preserved.find(
           (plugin) => plugin.id === entry.id && plugin.clientBundle === entry.clientBundle,
         );
@@ -65,32 +104,51 @@ class PluginRegistry {
           this.evaluationErrors.delete(key);
           return [existing];
         }
-        const queryClient = new QueryClient();
-        const evaluated = evaluatePluginClientBundle(entry.id, entry.clientBundle);
-        const installation: InstalledPlugin = {
-          ...evaluated,
+        const client = options.client;
+        installation = {
+          lifetime: new AbortController(),
+          paseo: createPaseoApi(client),
+          invoke: (method, input) => client.invokePluginRpc(entry.id, method, input),
+          id: entry.id,
           serverId,
           clientBundle: entry.clientBundle,
-          queryClient,
+          requirements: entry.requirements,
+          queryClient: new QueryClient(),
+          cleanup: () => undefined,
+          surfaces: [],
+          settingsScreens: [],
+          sidebarItems: { header: [], footer: [] },
+          legacySidebarItems: [],
+          workspacePanels: [],
+          commandCenterItems: [],
+          clientSlashCommands: [],
+          attachmentSources: [],
+          themes: [],
+          timelineTransformers: [],
+          timelineRenderers: [],
         };
-        if (installation.clientSide) {
-          if (!options.client) throw new Error("Plugin client runtime is unavailable");
-          let clientCleanup;
-          try {
-            clientCleanup = startPluginClientSide(installation, options.client);
-          } catch (error) {
-            queryClient.clear();
-            void Promise.resolve(evaluated.cleanup()).catch(() => undefined);
-            throw error;
-          }
-          installation.cleanup = async () => {
-            await clientCleanup();
-            await evaluated.cleanup();
-          };
-        }
+        const runtime = this.dependencies.createRuntime(installation, options.audio);
+        const evaluated = runPluginClientBundle(entry.id, entry.clientBundle, runtime, () =>
+          this.publish(),
+        );
+        Object.assign(installation, evaluated);
+        const paseo = installation.paseo;
+        installation.cleanup = async () => {
+          const results = await Promise.allSettled([paseo.dispose(), evaluated.cleanup()]);
+          const failures = results.filter((result) => result.status === "rejected");
+          if (failures.length)
+            throw new AggregateError(
+              failures.map((result) => result.reason),
+              "Plugin cleanup failed",
+            );
+        };
         this.evaluationErrors.delete(key);
         return [installation];
       } catch (error) {
+        installation?.lifetime.abort();
+        void installation?.paseo
+          .dispose()
+          .catch((failure) => console.warn(`[Plugins] API cleanup failed for ${key}`, failure));
         this.evaluationErrors.set(key, error instanceof Error ? error.message : String(error));
         console.warn(`[Plugins] Failed to evaluate ${serverId}/${entry.id}`, error);
         return [];
@@ -103,6 +161,7 @@ class PluginRegistry {
       }
     }
     this.byHost.set(serverId, installed);
+    this.statuses.set(serverId, "ready");
     this.publish();
     const installedTimelineBundles = installed
       .filter((plugin) => plugin.timelineTransformers.length > 0)
@@ -114,8 +173,12 @@ class PluginRegistry {
   }
 
   removeHost(serverId: string): void {
+    this.statuses.delete(serverId);
     const installed = this.byHost.get(serverId);
-    if (!installed) return;
+    if (!installed) {
+      for (const listener of this.listeners) listener();
+      return;
+    }
     for (const plugin of installed) this.dispose(plugin);
     for (const key of this.evaluationErrors.keys()) {
       if (key.startsWith(`${serverId}/`)) this.evaluationErrors.delete(key);
@@ -127,6 +190,7 @@ class PluginRegistry {
   private dispose(plugin: InstalledPlugin): void {
     if (this.disposed.has(plugin)) return;
     this.disposed.add(plugin);
+    plugin.lifetime.abort();
     plugin.queryClient.clear();
     try {
       void Promise.resolve(plugin.cleanup()).catch((error) => {
@@ -147,7 +211,10 @@ class PluginRegistry {
   }
 }
 
-export const pluginRegistry = new PluginRegistry();
+export const pluginRegistry = new PluginRegistry({
+  version: resolveAppVersion(),
+  createRuntime: createPluginClientRuntime,
+});
 
 export function useInstalledPlugins(): InstalledPlugin[] {
   return useSyncExternalStore(
@@ -162,6 +229,14 @@ export function useInstalledPlugin(serverId: string, pluginId: string): Installe
     useInstalledPlugins().find(
       (plugin) => plugin.serverId === serverId && plugin.id === pluginId,
     ) ?? null
+  );
+}
+
+export function usePluginCatalogStatus(serverId: string): PluginCatalogStatus {
+  return useSyncExternalStore(
+    pluginRegistry.subscribe,
+    () => pluginRegistry.getCatalogStatus(serverId),
+    () => pluginRegistry.getCatalogStatus(serverId),
   );
 }
 

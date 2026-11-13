@@ -4,7 +4,7 @@ import { DiffStat } from "@/components/diff-stat";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useAppSettings } from "@/hooks/use-settings";
 import type { SidebarWorkspaceTrailing } from "@/hooks/use-settings";
-import { useCompactTimeAgo } from "@/hooks/use-compact-time-ago";
+import { useCompactTimeAgo } from "@/hooks/use-time-ago";
 
 export type { SidebarWorkspaceTrailing };
 
@@ -20,7 +20,9 @@ export function useSidebarWorkspaceTrailing(): SidebarWorkspaceTrailing {
   const {
     settings: { sidebarWorkspaceTrailing },
   } = useAppSettings();
-  return sidebarWorkspaceTrailing;
+  // Topos style: the +/- diff stat and timestamp are not wanted in the sidebar.
+  void sidebarWorkspaceTrailing;
+  return "none";
 }
 
 /** Whether the slot has anything to draw for this workspace under the current preference. */

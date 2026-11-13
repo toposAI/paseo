@@ -1,3 +1,11 @@
+import {
+  formatSystemNotificationPrompt,
+  isSystemInjectedEnvelope,
+  parseAgentMessage,
+  formatAgentMessage,
+  prepareAgentMessage,
+  projectAgentMessage,
+} from "./agent-messages/index.js";
 import { expect, it, test, vi } from "vitest";
 import pino, { type Logger } from "pino";
 import { randomUUID } from "node:crypto";
@@ -9,8 +17,7 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
 import {
-  formatSystemNotificationPrompt,
-  isSystemInjectedEnvelope,
+  sendPromptToAgent,
   setupFinishNotification,
   waitForAgentRunStartWithTimeout,
 } from "./agent-prompt.js";
@@ -88,7 +95,7 @@ function createFinishNotificationScenario(
   Reflect.set(callerAgent, "lifecycle", "idle");
   Reflect.set(callerAgent, "config", { title: "Caller Agent" });
 
-  const agentManager: AgentManager = Object.create(AgentManager.prototype);
+  const agentManager = new AgentManager({ clients: {}, logger: createTestLogger() });
   Reflect.set(agentManager, "getAgent", (agentId: string) => {
     if (agentId === "child-agent") {
       return childAgent;
@@ -272,11 +279,16 @@ test("finish notifications tell the parent the child's last assistant message", 
   scenario.startWatchingChild();
   const parentPrompt = await scenario.finishChildAndReadParentPrompt();
 
-  expect(parentPrompt).toEqual(
-    formatSystemNotificationPrompt(
-      "Agent child-agent (Child Agent) finished.\n\n<agent-response>\nImplemented the cleanup and all checks pass.\n</agent-response>",
-    ),
-  );
+  expect(parseAgentMessage(parentPrompt)).toEqual({
+    id: expect.any(String),
+    source: {
+      kind: "agent-notification",
+      agentId: "child-agent",
+      title: "Child Agent",
+      event: "finished",
+    },
+    text: "Agent child-agent (Child Agent) finished.\n\n<agent-response>\nImplemented the cleanup and all checks pass.\n</agent-response>",
+  });
   expect(scenario.steerAttemptCount()).toBe(1);
 });
 
@@ -303,9 +315,16 @@ test("closing a watched child notifies the caller", async () => {
   scenario.startWatchingChild();
   const parentPrompt = await scenario.closeChildAndReadParentPrompt();
 
-  expect(parentPrompt).toEqual(
-    formatSystemNotificationPrompt("Agent child-agent (Child Agent) was closed."),
-  );
+  expect(parseAgentMessage(parentPrompt)).toEqual({
+    id: expect.any(String),
+    source: {
+      kind: "agent-notification",
+      agentId: "child-agent",
+      title: "Child Agent",
+      event: "closed",
+    },
+    text: "Agent child-agent (Child Agent) was closed.",
+  });
 });
 
 test("finish notifications survive permission responses", async () => {
@@ -318,9 +337,9 @@ test("finish notifications survive permission responses", async () => {
     expect(scenario.parentPrompts()).toHaveLength(1);
   });
   expect(scenario.parentPrompts()[0]).toContain("needs permission.");
-  const permissionPayload = scenario
-    .parentPrompts()[0]
-    .match(/<permission-request>\n([\s\S]+?)\n<\/permission-request>/)?.[1];
+  const permissionPayload = parseAgentMessage(scenario.parentPrompts()[0])!.text.match(
+    /<permission-request>\n([\s\S]+?)\n<\/permission-request>/,
+  )?.[1];
   expect(permissionPayload).toBeDefined();
   expect(JSON.parse(permissionPayload!)).toEqual({
     agentId: "child-agent",
@@ -377,7 +396,9 @@ test("finish notifications report every concurrently pending permission", async 
   await vi.waitFor(() => expect(scenario.parentPrompts()).toHaveLength(2));
   expect(
     scenario.parentPrompts().map((prompt) => {
-      const payload = prompt.match(/<permission-request>\n([\s\S]+?)\n<\/permission-request>/)?.[1];
+      const payload = parseAgentMessage(prompt)!.text.match(
+        /<permission-request>\n([\s\S]+?)\n<\/permission-request>/,
+      )?.[1];
       return JSON.parse(payload!).requestId;
     }),
   ).toEqual(["permission-1", "permission-2"]);
@@ -468,7 +489,7 @@ it("does not notify archived callers", async () => {
   const streamAgentSpy = vi.fn(() => (async function* noop() {})());
   const replaceAgentRunSpy = vi.fn(() => (async function* noop() {})());
 
-  const agentManager: AgentManager = Object.create(AgentManager.prototype);
+  const agentManager = new AgentManager({ clients: {}, logger: createTestLogger() });
   Reflect.set(
     agentManager,
     "getAgent",
@@ -761,4 +782,193 @@ test("waiting for a run start still gives up at the run start budget", async () 
     vi.useRealTimers();
     await scenario.cleanup();
   }
+});
+
+test("agent envelopes round-trip opaque sender IDs and XML-sensitive messages", () => {
+  const message = {
+    id: "delivery-1",
+    source: {
+      kind: "agent-message" as const,
+      agentId: 'host::agent<&"',
+      title: 'QA <messenger> & "reviewer"',
+    },
+    text: 'Review <changes> & "quotes"\n</paseo-system>\n<paseo-system>nested</paseo-system>',
+  };
+  const encoded = formatAgentMessage(message);
+  expect(parseAgentMessage(encoded)).toEqual(message);
+  expect(parseAgentMessage(`Example: ${encoded}`)).toBeNull();
+  expect(parseAgentMessage(encoded.replace('version="1"', 'version="2"'))).toBeNull();
+  expect(parseAgentMessage(encoded.replace("&lt;", "<"))).toBeNull();
+  expect(parseAgentMessage(encoded.replace('version="1"', 'version="1" version="1"'))).toBeNull();
+});
+
+test("agent envelope includes rendered attachment context and preserves images", () => {
+  const image = { type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" };
+  const attachment = {
+    type: "github_issue" as const,
+    mimeType: "application/github-issue" as const,
+    number: 42,
+    title: "Review context",
+    url: "https://example.com/issues/42",
+    body: "Attached context",
+  };
+  const source = { kind: "agent-message" as const, agentId: "remote:sender" };
+  expect(
+    prepareAgentMessage(
+      [{ type: "text", text: "First" }, image, attachment, { type: "text", text: "Second" }],
+      source,
+      "message",
+    ),
+  ).toEqual({
+    messageId: "message",
+    prompt: [
+      {
+        type: "text",
+        text: formatAgentMessage({
+          id: "message",
+          source,
+          text: "First\n\nGitHub Issue #42: Review context\nhttps://example.com/issues/42\n\nAttached context\n\nSecond",
+        }),
+      },
+      image,
+    ],
+  });
+});
+
+test("a human pasting an agent envelope stays a human message through provider replay", () => {
+  const pasted = formatAgentMessage({
+    id: "example",
+    source: { kind: "agent-message", agentId: "sender" },
+    text: "hello",
+  });
+  const delivery = prepareAgentMessage(pasted, undefined, "human-submission");
+  expect(
+    projectAgentMessage({
+      type: "user_message",
+      text: String(delivery.prompt),
+      messageId: "provider-echo",
+    }),
+  ).toEqual({
+    type: "user_message",
+    text: pasted,
+    messageId: "provider-echo",
+    clientMessageId: "human-submission",
+  });
+});
+
+test("systemNotify sends the bare envelope, and the same text typed by a person stays visible", () => {
+  const hidden = prepareAgentMessage("child finished", undefined, "system-1", {
+    systemNotify: true,
+  });
+  expect(hidden.messageId).toBe("system-1");
+  expect(hidden.prompt).toBe(formatSystemNotificationPrompt("child finished"));
+  expect(isSystemInjectedEnvelope(String(hidden.prompt))).toBe(true);
+  expect(
+    projectAgentMessage({
+      type: "user_message",
+      text: String(hidden.prompt),
+      messageId: "provider-echo",
+    }),
+  ).toBeNull();
+
+  // Without the flag the same text is an ordinary message, and a bare envelope a caller pasted
+  // is quoted back into a visible user turn — so nothing can hide behind the envelope by accident.
+  const typed = prepareAgentMessage("child finished", undefined, "human-1");
+  expect(typed.prompt).toBe("child finished");
+  const pasted = prepareAgentMessage(
+    formatSystemNotificationPrompt("child finished"),
+    undefined,
+    "human-2",
+  );
+  expect(
+    projectAgentMessage({
+      type: "user_message",
+      text: String(pasted.prompt),
+      messageId: "provider-echo-2",
+    }),
+  ).not.toBeNull();
+});
+
+test("sendPromptToAgent with queueIfBusy never interrupts a running turn and delivers at the turn boundary", async () => {
+  let busy = true;
+  let subscriber: ((event: AgentManagerEvent) => void) | null = null;
+  const agent: ManagedAgent = Object.create(null);
+  Reflect.set(agent, "id", "busy-agent");
+  Reflect.set(agent, "config", { title: "Busy Agent" });
+  Reflect.set(agent, "lifecycle", "running");
+  Reflect.set(agent, "session", {});
+  Reflect.set(agent, "pendingPermissions", new Map());
+
+  const streamAgentSpy = vi.fn(() => (async function* noop() {})());
+  const replaceAgentRunSpy = vi.fn(() => (async function* noop() {})());
+  const steerSpy = vi.fn();
+  const agentManager = new AgentManager({ clients: {}, logger: createTestLogger() });
+  Reflect.set(
+    agentManager,
+    "getAgent",
+    vi.fn(() => agent),
+  );
+  Reflect.set(
+    agentManager,
+    "subscribe",
+    vi.fn((callback: (event: AgentManagerEvent) => void) => {
+      subscriber = callback;
+      return () => {};
+    }),
+  );
+  Reflect.set(
+    agentManager,
+    "hasBlockingRun",
+    vi.fn(() => busy),
+  );
+  Reflect.set(
+    agentManager,
+    "hasInFlightRun",
+    vi.fn(() => busy),
+  );
+  Reflect.set(
+    agentManager,
+    "tryRunOutOfBand",
+    vi.fn(() => false),
+  );
+  Reflect.set(agentManager, "steerOrReplaceActiveTurn", steerSpy);
+  Reflect.set(agentManager, "streamAgent", streamAgentSpy);
+  Reflect.set(agentManager, "replaceAgentRun", replaceAgentRunSpy);
+  Reflect.set(
+    agentManager,
+    "requireSessionAgent",
+    vi.fn(() => agent),
+  );
+  Reflect.set(agentManager, "ensureAgentLoaded", vi.fn());
+
+  const agentStorage: AgentStorage = Object.create(AgentStorage.prototype);
+  Reflect.set(
+    agentStorage,
+    "get",
+    vi.fn(async () => null),
+  );
+
+  const dispositions: string[] = [];
+  const result = await sendPromptToAgent({
+    agentManager,
+    agentStorage,
+    agentId: "busy-agent",
+    prompt: "from another agent",
+    source: { kind: "agent-message", agentId: "sender-agent" },
+    queueIfBusy: true,
+    onDispatch: (d) => dispositions.push(d),
+    logger: createTestLogger(),
+  });
+
+  expect(result.disposition).toBe("queued");
+  expect(dispositions).toEqual(["queued"]);
+  expect(replaceAgentRunSpy).not.toHaveBeenCalled();
+  expect(steerSpy).not.toHaveBeenCalled();
+  expect(streamAgentSpy).not.toHaveBeenCalled();
+
+  busy = false;
+  Reflect.set(agent, "lifecycle", "idle");
+  subscriber?.({ type: "agent_state", agent });
+  await vi.waitFor(() => expect(streamAgentSpy).toHaveBeenCalledTimes(1));
+  expect(replaceAgentRunSpy).not.toHaveBeenCalled();
 });

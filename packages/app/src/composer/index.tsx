@@ -1,3 +1,7 @@
+import type { ComposerTextSource } from "./text-source";
+import { createStore, type StoreApi } from "zustand/vanilla";
+import { useStore } from "zustand";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
   View,
@@ -10,32 +14,53 @@ import type { TFunction } from "i18next";
 import {
   useState,
   useEffect,
+  useLayoutEffect,
   useRef,
   useCallback,
   useMemo,
+  useSyncExternalStore,
+  useImperativeHandle,
   memo,
   type ReactElement,
-  type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useHasFinePointer } from "@/hooks/use-fine-pointer";
 import { useShallow } from "zustand/shallow";
 import {
   ArrowUp,
   Square,
   Pencil,
   AudioLines,
+  Ellipsis,
   CircleDot,
   FileText,
   GitPullRequest,
   Image as ImageIcon,
   ClipboardPaste,
   Paperclip,
+  Minus,
+  Mic,
+  MicOff,
 } from "lucide-react-native";
 import * as Clipboard from "expo-clipboard";
-import Animated from "react-native-reanimated";
-import { FOOTER_HEIGHT, MAX_CONTENT_WIDTH } from "@/constants/layout";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  getDictation139Bridge,
+  insertIntoComposer,
+  subscribeDictation139,
+  toggleDictation139Recording,
+  type Dictation139State,
+  findVisibleComposerTextarea,
+  getDictation139SubscriberCount,
+} from "@/utils/dictation139-bridge";
+import { FOOTER_HEIGHT } from "@/constants/layout";
 import {
   AgentControls,
   DraftAgentControls,
@@ -55,9 +80,12 @@ import {
 } from "./input/input";
 import type { ImageAttachment, MessagePayload, TextReplacement } from "./types";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import type { DraftCommandConfig } from "@/hooks/use-agent-commands-query";
+import type { DraftCommandTarget } from "@/hooks/use-agent-commands-query";
 import { encodeImages } from "@/utils/encode-images";
 import { focusWithRetries } from "@/utils/web-focus";
+import { captureCameraImage } from "@/utils/capture-camera-image";
+import { isIosWeb, pickWebAnyFiles, pickWebImages } from "@/utils/pick-web-images";
+import { isElectronRuntime } from "@/desktop/host";
 import {
   cancelComposerAgent,
   dispatchComposerAgentMessage,
@@ -83,6 +111,11 @@ import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
 import { useAgentAutocomplete } from "@/hooks/use-agent-autocomplete";
+import { usePluginClientSlashCommands } from "@/plugins/client-slash-commands";
+import {
+  executePluginClientSlashCommand,
+  resolvePluginClientSlashCommand,
+} from "@/plugins/client-slash-commands/model";
 import {
   useHostRuntimeAgentDirectoryStatus,
   useHostRuntimeClient,
@@ -97,14 +130,15 @@ import {
 import { resolveAgentControlsMode } from "@/composer/agent-controls/mode";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
 import { resolveActiveSendBehavior } from "./input/state";
-import { useKeyboardShiftStyle } from "@/hooks/use-keyboard-shift-style";
+import { autoDrainHaltReasonKey, useComposerAutoDrainQueue } from "./auto-drain";
 import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
 import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
 import { submitAgentInput } from "@/composer/submit";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import { ComposerKeyboardScopeProvider, useComposerKeyboardScope } from "@/composer/keyboard-scope";
-import { useAppSettings } from "@/hooks/use-settings";
+import { useAppSettings, useSettings } from "@/hooks/use-settings";
+import { closeKeyboardWarmup, useToposComposerCollapse } from "./topos-collapse-store";
 import { RenderProfile } from "@/utils/render-profiler";
 import { AfterPaintPublication } from "@/composer/after-paint-publication";
 import { isWeb, isNative } from "@/constants/platform";
@@ -116,14 +150,19 @@ import type {
   WorkspaceFileComposerAttachment,
   WorkspaceComposerAttachment,
 } from "@/attachments/types";
-import type { PickedFile } from "@/attachments/picked-file";
+import type { SelectedFile } from "@/attachments/selected-file";
 import { resolveComposerAttachmentSubmitFormat } from "@/composer/attachments/submit";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { useWorkspaceAttachmentsForScopes } from "@/attachments/workspace-attachments-store";
-import { droppedItemsToPickedFiles } from "@/composer/attachments/drop";
+import { droppedItemsToSelectedFiles } from "@/composer/attachments/drop";
 import { getFileTypeLabel } from "@/attachments/file-types";
 import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
-import { AttachmentLabel, AttachmentPill, AttachmentThumbnail } from "@/components/attachment-pill";
+import {
+  AttachmentFrame,
+  AttachmentLabel,
+  AttachmentPill,
+  AttachmentThumbnail,
+} from "@/components/attachment-pill";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useIsDictationReady } from "@/hooks/use-is-dictation-ready";
@@ -259,44 +298,8 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
       contextWindowUsedTokens: agent?.lastUsage?.contextWindowUsedTokens ?? null,
       totalCostUsd: agent?.lastUsage?.totalCostUsd ?? null,
       model: agent?.model ?? null,
-      provider: agent?.provider ?? null,
     };
   };
-}
-
-function renderContextWindowMeter(
-  contextWindowMaxTokens: number | null,
-  contextWindowUsedTokens: number | null,
-  totalCostUsd: number | null,
-  showPercentage: boolean,
-  serverId: string,
-  provider: string | null,
-  pending: boolean,
-  glyphSize: number,
-): ReactElement | null {
-  const hasData = contextWindowMaxTokens !== null && contextWindowUsedTokens !== null;
-  if (!hasData && !pending) {
-    return null;
-  }
-  return (
-    <ContextWindowMeter
-      maxTokens={contextWindowMaxTokens}
-      usedTokens={contextWindowUsedTokens}
-      totalCostUsd={totalCostUsd}
-      showPercentage={showPercentage}
-      serverId={serverId}
-      provider={provider}
-      pending={pending}
-      glyphSize={glyphSize}
-    />
-  );
-}
-
-function resolveContextWindowPlacement(
-  meter: ReactElement | null,
-  reserveSlot: boolean,
-): ReactNode {
-  return reserveSlot ? <View style={styles.contextWindowMeterSlot}>{meter}</View> : null;
 }
 
 interface RenderLeftContentArgs {
@@ -324,8 +327,14 @@ function renderLeftContent(args: RenderLeftContentArgs): ReactElement | null {
   );
 }
 
+interface PendingFileAttachment {
+  id: number;
+  file: SelectedFile;
+}
+
 interface RenderAttachmentTrayArgs {
   selectedAttachments: ComposerAttachment[];
+  pendingFiles: PendingFileAttachment[];
   isComposerLocked: boolean;
   handleOpenAttachment: (attachment: ComposerAttachment) => void;
   handleRemoveAttachment: (index: number) => void;
@@ -341,12 +350,13 @@ interface RenderAttachmentTrayArgs {
 function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | null {
   const {
     selectedAttachments,
+    pendingFiles,
     isComposerLocked,
     handleOpenAttachment,
     handleRemoveAttachment,
     labels,
   } = args;
-  if (selectedAttachments.length === 0) return null;
+  if (selectedAttachments.length === 0 && pendingFiles.length === 0) return null;
   return (
     <View style={styles.attachmentTray} testID="composer-attachment-tray">
       {selectedAttachments.map((attachment, index) =>
@@ -359,6 +369,15 @@ function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | nu
           labels,
         }),
       )}
+      {pendingFiles.map(({ id, file }) => (
+        <AttachmentFrame key={id} testID="composer-pending-file-attachment">
+          <AttachmentLabel
+            icon={pendingFilePillIcon}
+            title={file.fileName}
+            subtitle={getFileTypeLabel(file.fileName) ?? ""}
+          />
+        </AttachmentFrame>
+      ))}
     </View>
   );
 }
@@ -741,7 +760,9 @@ function ImageAttachmentPill({
 interface GithubAttachmentPillProps {
   attachment: Extract<
     ComposerAttachment,
-    { kind: "forge_change_request" | "forge_issue" | "github_pr" | "github_issue" }
+    {
+      kind: "forge_change_request" | "forge_issue" | "github_pr" | "github_issue";
+    }
   >;
   index: number;
   disabled: boolean;
@@ -929,7 +950,7 @@ interface ComposerProps {
   submitBehavior?: "clear" | "preserve-and-lock";
   /** When true, blurs the input immediately when submitting. */
   blurOnSubmit?: boolean;
-  value: string;
+  textSource: ComposerTextSource;
   onChangeText: (text: string) => void;
   textReplacement: TextReplacement;
   attachments: UserComposerAttachment[];
@@ -946,8 +967,8 @@ interface ComposerProps {
   autoFocusKey?: string;
   /** Callback to expose a focus function to parent components (desktop only). */
   onFocusInput?: (focus: () => void) => void;
-  /** Optional draft context for listing commands before an agent exists. */
-  commandDraftConfig?: DraftCommandConfig;
+  /** Draft context for listing commands before an agent exists. Omitted for running agents. */
+  commandDraft?: DraftCommandTarget;
   /** Called when a message is about to be sent (any path: keyboard, dictation, queued). */
   onMessageSent?: () => void;
   onComposerHeightChange?: (height: number) => void;
@@ -957,8 +978,6 @@ interface ComposerProps {
   agentControls?: DraftAgentControlsProps;
   /** Extra styles merged onto the message input wrapper (e.g. elevated background). */
   inputWrapperStyle?: import("react-native").ViewStyle;
-  /** When true, a parent wrapper owns the keyboard shift, so the composer skips its own. */
-  externalKeyboardShift?: boolean;
   /** Optional panel/container layout breakpoint. Defaults to the screen breakpoint. */
   isCompactLayout?: boolean;
   /**
@@ -967,7 +986,7 @@ interface ComposerProps {
    * and nothing else — never branch on it at the call site.
    */
   inputMode?: ComposerInputMode;
-  /** Renders `value` as static text on the same surface, for content there is nothing to type into. */
+  /** Renders the current text as static text on the same surface, for content there is nothing to type into. */
   readOnly?: boolean;
   /** Replaces the submit icon with this label, still inside the composer's own toolbar row. */
   submitLabel?: string;
@@ -975,19 +994,83 @@ interface ComposerProps {
   placeholder?: string;
 }
 
-const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024;
-
 const EMPTY_ARRAY: readonly QueuedMessage[] = [];
 const StableMessageInput = memo(MessageInput);
 
-function resolveContextWindowValues(
-  rawMax: number | null,
-  rawUsed: number | null,
-): { contextWindowMaxTokens: number | null; contextWindowUsedTokens: number | null } {
-  if (typeof rawMax === "number" && typeof rawUsed === "number") {
-    return { contextWindowMaxTokens: rawMax, contextWindowUsedTokens: rawUsed };
-  }
-  return { contextWindowMaxTokens: null, contextWindowUsedTokens: null };
+interface ComposerAutocompleteHandle {
+  onKeyPress: (event: ComposerKeyPressEvent) => boolean;
+}
+
+function ComposerAutocompleteBinding({
+  text,
+  cursor,
+  configuration,
+  inputRef,
+  anchorRef,
+  show,
+  ref,
+}: {
+  text: ComposerTextSource;
+  cursor: StoreApi<number>;
+  configuration: Omit<
+    Parameters<typeof useAgentAutocomplete>[0],
+    "userInput" | "cursorIndex" | "onAutocompleteApplied"
+  >;
+  inputRef: React.RefObject<MessageInputRef | null>;
+  anchorRef: React.RefObject<View | null>;
+  show: boolean;
+  ref: React.Ref<ComposerAutocompleteHandle>;
+}) {
+  const userInput = useSyncExternalStore(text.subscribe, text.getSnapshot, text.getSnapshot);
+  const cursorIndex = useStore(cursor);
+  const autocomplete = useAgentAutocomplete({
+    ...configuration,
+    userInput,
+    cursorIndex: Math.min(cursorIndex, userInput.length),
+    onAutocompleteApplied: () => inputRef.current?.focus(),
+  });
+  useImperativeHandle(ref, () => ({ onKeyPress: autocomplete.onKeyPress }), [
+    autocomplete.onKeyPress,
+  ]);
+  const selectOption = autocomplete.onSelectOption;
+  const onSelect = useCallback(
+    (option: AutocompleteOption) => selectOption(option, inputRef.current?.getInputSnapshot()),
+    [selectOption, inputRef],
+  );
+  return (
+    <ComposerAutocomplete
+      visible={autocomplete.isVisible && show}
+      anchorRef={anchorRef}
+      options={autocomplete.options}
+      selectedIndex={autocomplete.selectedIndex}
+      onSelect={onSelect}
+      isLoading={autocomplete.isLoading}
+      errorMessage={autocomplete.errorMessage}
+      loadingText={autocomplete.loadingText}
+      emptyText={autocomplete.emptyText}
+    />
+  );
+}
+
+function ComposerForgeBinding({
+  text,
+  configuration,
+  ref,
+  onResolvingChange,
+}: {
+  text: ComposerTextSource;
+  configuration: Omit<Parameters<typeof useComposerForgeAutoAttach>[0], "text">;
+  ref: React.Ref<ReturnType<typeof useComposerForgeAutoAttach>>;
+  onResolvingChange: (resolving: boolean) => void;
+}) {
+  const value = useSyncExternalStore(text.subscribe, text.getSnapshot, text.getSnapshot);
+  const binding = useComposerForgeAutoAttach({ ...configuration, text: value });
+  useImperativeHandle(ref, () => binding, [binding]);
+  useLayoutEffect(
+    () => onResolvingChange(binding.isResolving),
+    [binding.isResolving, onResolvingChange],
+  );
+  return null;
 }
 
 interface ComposerCancelButtonProps {
@@ -1058,6 +1141,8 @@ interface ComposerRightControlsSlotProps extends ComposerVoiceModeButtonProps {
   hasSendableContent: boolean;
   isCompact: boolean;
   showVoice: boolean;
+  /** 139番の文字起こし結果を入力欄へ挿入する(挿入できたかを返す)。 */
+  insertDictationText: (text: string) => boolean;
 }
 
 function ComposerRightControlsSlot({
@@ -1067,16 +1152,242 @@ function ComposerRightControlsSlot({
   hasSendableContent,
   isCompact,
   showVoice,
+  insertDictationText,
   ...voiceProps
 }: ComposerRightControlsSlotProps) {
+  const toposChatStyle = useSettings((settings) => settings.toposChatStyle);
+  const overflowSetting = useSettings((settings) => settings.composerOverflowMenu);
+  // 「スマホ幅」は画面幅(formFactor)で判定する。isCompact は親が狭いパネルとして上書きしうるため使わない。
+  const isPhoneWidth = useIsCompactFormFactor();
   const hideVoiceForCompactInput = isCompact && hasSendableContent;
   const showVoiceModeButton =
     showVoice && !isVoiceModeForAgent && hasAgent && !isAgentRunning && !hideVoiceForCompactInput;
-  if (!showVoiceModeButton) return null;
+  // 「…」に入れられる項目の数。項目が2つ以上になるまでは畳まず、音声会話モードをそのまま表に出す(総司令塔の代理決定 2026-10-26)。
+  // エビデンスモード等を足すときはここへ加算し、項目ごとの表示条件に分離する。
+  const overflowItemCount = showVoiceModeButton ? 1 : 0;
+  const useOverflow =
+    isPhoneWidth && toposChatStyle && overflowSetting && overflowItemCount >= MIN_OVERFLOW_ITEMS;
+  // 139番アプリ内でだけ、録音画面(139番の音声入力)を直接開くマイクを出す。
+  // 139番のマイクは文字を入力欄へ入れるだけでエージェントを必要としない。hasAgentを条件に
+  // 入れると、まだエージェントが無い「新しいワークスペース」の下書き入力欄で出なくなる(2026-11-04)。
+  const showDictationButton = showVoice && isWeb;
+  const dictationBridge = showDictationButton ? getDictation139Bridge() : null;
+  if (!showVoiceModeButton && !dictationBridge) return null;
+  if (useOverflow) {
+    return (
+      <View style={styles.rightControls}>
+        {dictationBridge ? (
+          <ComposerDictationButton
+            buttonIconSize={voiceProps.buttonIconSize}
+            realtimeVoiceButtonStyle={voiceProps.realtimeVoiceButtonStyle}
+            insertText={insertDictationText}
+          />
+        ) : null}
+        {showVoiceModeButton ? <ComposerOverflowMenu {...voiceProps} /> : null}
+      </View>
+    );
+  }
   return (
     <View style={styles.rightControls}>
-      <ComposerVoiceModeButton {...voiceProps} />
+      {dictationBridge ? (
+        <ComposerDictationButton
+          buttonIconSize={voiceProps.buttonIconSize}
+          realtimeVoiceButtonStyle={voiceProps.realtimeVoiceButtonStyle}
+          insertText={insertDictationText}
+        />
+      ) : null}
+      {showVoiceModeButton ? <ComposerVoiceModeButton {...voiceProps} /> : null}
     </View>
+  );
+}
+
+/** 失敗表示(トースト+マイクのエラー表示)を出し続ける時間。 */
+const DICTATION_ERROR_FLASH_MS = 6000;
+
+/** 非アクティブなcomposerが結果の引き受けを見送る猶予(アクティブなcomposerが先に取れるように)。 */
+const DICTATION_INACTIVE_COMPOSER_DELAY_MS = 150;
+
+function ComposerDictationButton({
+  buttonIconSize,
+  realtimeVoiceButtonStyle,
+  insertText,
+}: {
+  buttonIconSize: number;
+  realtimeVoiceButtonStyle: ComposerVoiceModeButtonProps["realtimeVoiceButtonStyle"];
+  insertText: (text: string) => boolean;
+}) {
+  const [state, setState] = useState<Dictation139State>("idle");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toast = useToast();
+  const toastErrorRef = useRef(toast.error);
+  toastErrorRef.current = toast.error;
+  // 挿入関数はcomposer本体から渡される。参照が毎レンダー変わりうるので、
+  // 購読(subscribe)を張り直さずに済むようref経由で読む。
+  const insertTextRef = useRef(insertText);
+  insertTextRef.current = insertText;
+
+  // 2026-10-21: 139番の音声入力は「録音は始まるが文字が入らない」時に
+  // 何も表示されず、ユーザーからは無反応に見えていた(司令塔判断: 失敗が見えること自体が
+  // 修正)。原因は2つあり、どちらもここで可視化する:
+  //   (A) サーバーが空文字を返した(無音入力等) → アプリが`state:"error"`+messageで通知
+  //   (B) 文字起こしはできたが入力欄へ挿入できなかった → 下のinsert失敗で検知
+  // トーストだけだと見落とすので、マイクボタン自体も一定時間エラー表示にする。
+  const flashError = useCallback((message: string) => {
+    toastErrorRef.current(message);
+    setErrorMessage(message);
+    if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
+    errorTimerRef.current = setTimeout(() => setErrorMessage(null), DICTATION_ERROR_FLASH_MS);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
+    },
+    [],
+  );
+
+  // 複数のcomposerが同時にマウントされうる(分割ペイン・開いたままのタブ)。全員が結果を
+  // 挿入すると同じ文が購読数ぶん重複するため、結果の挿入は`claim`を取った1か所だけが行う。
+  // 操作中(フォーカス中)のペインのcomposerを優先し、どこも名乗り出なければ短い猶予後に
+  // 残りのどれかが引き受ける(アクティブ判定が外れても文字を失わせない)。
+  const { isActiveComposer } = useComposerKeyboardScope();
+  const isActiveComposerRef = useRef(isActiveComposer);
+  isActiveComposerRef.current = isActiveComposer;
+
+  useEffect(() => {
+    const deliver = (text: string, claim: () => boolean) => {
+      if (!claim()) return;
+      console.info("[dictation139] result claimed", {
+        subscribers: getDictation139SubscriberCount(),
+        active: isActiveComposerRef.current,
+        visibleTextarea: findVisibleComposerTextarea(),
+      });
+      // composer本体のReact状態を通す経路を第一手段にし、使えなければDOM直操作へ落とす。
+      // どちらも失敗したら黙って捨てずにエラー表示する。
+      let inserted = false;
+      try {
+        inserted = insertTextRef.current(text);
+      } catch {
+        inserted = false;
+      }
+      if (!inserted) inserted = insertIntoComposer(text);
+      if (!inserted) flashError("文字起こしを入力欄へ挿入できませんでした");
+    };
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const unsubscribe = subscribeDictation139((event, claim) => {
+      if (event.type === "state") {
+        setState(event.state);
+        if (event.state === "error") {
+          flashError(event.message ?? "139番の音声入力を開始できませんでした");
+        }
+        return;
+      }
+      if (isActiveComposerRef.current) {
+        deliver(event.text, claim);
+        return;
+      }
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        deliver(event.text, claim);
+      }, DICTATION_INACTIVE_COMPOSER_DELAY_MS);
+      timers.add(timer);
+    });
+    return () => {
+      unsubscribe();
+      if (timers.size > 0) {
+        console.warn("[dictation139] composer unmounted with pending unclaimed result");
+      }
+      for (const timer of timers) clearTimeout(timer);
+    };
+  }, [flashError]);
+
+  const isError = errorMessage !== null;
+  const renderContent = useCallback(
+    ({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => {
+      if (state === "recording") return <Square size={buttonIconSize} color="white" fill="white" />;
+      if (state === "sending") return <LoadingSpinner size="small" color="white" />;
+      if (isError) {
+        return <ThemedMicOff size={buttonIconSize} uniProps={dictationErrorIconMapping} />;
+      }
+      return (
+        <ThemedMic
+          size={buttonIconSize}
+          uniProps={hovered ? iconForegroundMapping : iconForegroundMutedMapping}
+        />
+      );
+    },
+    [buttonIconSize, isError, state],
+  );
+  const style = useCallback(
+    (pressState: PressableStateCallbackType & { hovered?: boolean }) => [
+      ...realtimeVoiceButtonStyle(pressState),
+      state === "recording" ? composerDictationRecordingStyle : undefined,
+    ],
+    [realtimeVoiceButtonStyle, state],
+  );
+  return (
+    <Pressable
+      onPress={toggleDictation139Recording}
+      disabled={state === "sending"}
+      accessibilityLabel="139番の音声入力"
+      accessibilityHint={errorMessage ?? undefined}
+      accessibilityRole="button"
+      style={style}
+    >
+      {renderContent}
+    </Pressable>
+  );
+}
+
+const composerDictationRecordingStyle = { backgroundColor: "#d33" } as const;
+
+const MIN_OVERFLOW_ITEMS = 2;
+
+/**
+ * スマホ幅の「…」メニュー。主要操作(添付・マイク・送信)を表に残し、補助操作をここへ畳む。
+ * 注意: 表示条件は現状「音声会話モードが出せるとき」と共有している。項目を足すときは表示条件を項目ごとに分離すること。
+ */
+function ComposerOverflowMenu({
+  buttonIconSize,
+  handleToggleRealtimeVoice,
+  isConnected,
+  isVoiceSwitching,
+  realtimeVoiceButtonStyle,
+}: ComposerVoiceModeButtonProps) {
+  const { t } = useTranslation();
+  const renderTrigger = useCallback(
+    () => <ThemedEllipsis size={buttonIconSize} uniProps={iconForegroundMutedMapping} />,
+    [buttonIconSize],
+  );
+  return (
+    <DropdownMenu compactMode="popover">
+      <DropdownMenuTrigger
+        disabled={!isConnected || isVoiceSwitching}
+        accessibilityLabel="その他の操作"
+        accessibilityRole="button"
+        testID="composer-overflow-button"
+        style={realtimeVoiceButtonStyle}
+      >
+        {renderTrigger}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="top"
+        align="end"
+        offset={8}
+        minWidth={176}
+        testID="composer-overflow-menu"
+        sheetTitle="その他の操作"
+      >
+        <DropdownMenuItem
+          testID="composer-overflow-item-voice-mode"
+          disabled={isVoiceSwitching}
+          onSelect={handleToggleRealtimeVoice}
+        >
+          {t("composer.voice.voiceMode")}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -1121,12 +1432,65 @@ function ComposerVoiceModeButton({
   );
 }
 
+const toposExpandedStyle = { flexShrink: 1 } as const;
+// While the phone keyboard is up the composer sits flush on it instead of keeping its resting gap.
+const toposKeyboardFlushStyle = { paddingBottom: 2 } as const;
+
+function useToposTypingOnTouch(enabled: boolean): boolean {
+  const [typing, setTyping] = useState(false);
+  useEffect(() => {
+    if (!enabled || !isWeb || typeof document === "undefined") return undefined;
+    if (!window.matchMedia?.("(pointer: coarse)").matches) return undefined;
+    const update = () => {
+      const el = document.activeElement;
+      setTyping(Boolean(el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT")));
+    };
+    document.addEventListener("focusin", update);
+    document.addEventListener("focusout", update);
+    update();
+    return () => {
+      document.removeEventListener("focusin", update);
+      document.removeEventListener("focusout", update);
+    };
+  }, [enabled]);
+  return typing;
+}
+const toposCollapsedStyle = { display: "none" } as const;
+
+function ToposMinimizeButton() {
+  const toposChatStyle = useSettings((settings) => settings.toposChatStyle);
+  const minimizeToposComposer = useToposComposerCollapse((state) => state.minimize);
+  const handleMinimize = useCallback(() => {
+    // On phones the keyboard would otherwise stay up over the folded composer.
+    if (typeof document !== "undefined") (document.activeElement as HTMLElement | null)?.blur?.();
+    minimizeToposComposer();
+  }, [minimizeToposComposer]);
+  const typing = useToposTypingOnTouch(toposChatStyle);
+  // While typing on a phone the button only covers text; the keyboard's own dismissal folds it.
+  if (!toposChatStyle || !isWeb || typing) return null;
+  return (
+    <Pressable
+      style={styles.toposMinimizeButton}
+      onPress={handleMinimize}
+      accessibilityRole="button"
+      accessibilityLabel="入力欄を最小化"
+      testID="topos-composer-minimize"
+    >
+      <ThemedMinus size={16} uniProps={iconForegroundMutedMapping} />
+    </Pressable>
+  );
+}
+
 export function Composer({ isPaneFocused, ...props }: ComposerProps) {
+  const toposChatStyle = useSettings((settings) => settings.toposChatStyle);
+  const toposCollapsed = useToposComposerCollapse((state) => state.collapsed);
   return (
     <ComposerKeyboardScopeProvider isActiveComposer={isPaneFocused}>
-      <RenderProfile id="ComposerContent">
-        <ComposerContent {...props} />
-      </RenderProfile>
+      <View style={toposChatStyle && toposCollapsed ? toposCollapsedStyle : toposExpandedStyle}>
+        <RenderProfile id="ComposerContent">
+          <ComposerContent {...props} />
+        </RenderProfile>
+      </View>
     </ComposerKeyboardScopeProvider>
   );
 }
@@ -1151,7 +1515,7 @@ function ComposerContentImpl({
   waitForForgeAutoAttachOnSubmit = false,
   submitBehavior = "clear",
   blurOnSubmit = false,
-  value,
+  textSource,
   onChangeText,
   textReplacement,
   attachments,
@@ -1165,14 +1529,13 @@ function ComposerContentImpl({
   autoFocus = false,
   autoFocusKey,
   onFocusInput,
-  commandDraftConfig,
+  commandDraft,
   onMessageSent,
   onComposerHeightChange,
   onAttentionInputFocus,
   onAttentionPromptSend,
   agentControls,
   inputWrapperStyle,
-  externalKeyboardShift,
   isCompactLayout: isCompactLayoutOverride,
   inputMode = "chat",
   readOnly = false,
@@ -1211,9 +1574,14 @@ function ComposerContentImpl({
   const isCompactFormFactor = useIsCompactFormFactor();
   const isCompactLayout = resolveCompactLayout(isCompactLayoutOverride, isCompactFormFactor);
   const isDesktopWebBreakpoint = resolveIsDesktopWebBreakpoint(isCompactFormFactor);
+  const hasFinePointer = useHasFinePointer();
   const isDesktopLayout = resolveIsDesktopWebBreakpoint(isCompactLayout);
   const messagePlaceholder = resolveMessagePlaceholder(inputMode, isDesktopLayout, t, placeholder);
-  const userInput = value;
+  const hasText = useSyncExternalStore(
+    textSource.subscribe,
+    () => textSource.getSnapshot().trim().length > 0,
+    () => textSource.getSnapshot().trim().length > 0,
+  );
   const setUserInput = onChangeText;
   const workspaceAttachments = useWorkspaceAttachmentsForScopes(attachmentScopeKeys);
   const {
@@ -1235,23 +1603,45 @@ function ComposerContentImpl({
   const supportsForgeSearch = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.forgeSearch === true,
   );
-  const forgeAutoAttach = useComposerForgeAutoAttach({
-    text: userInput,
-    remoteUrl: resolveCheckoutRemoteUrl(checkoutStatusQuery.status),
-    attachments,
-    client,
-    isConnected,
-    serverId,
-    cwd,
-    supportsForgeSearch,
-    setAttachments: setSelectedAttachments,
-    onChangeRequestDetected: onForgeChangeRequestDetected,
-    onChangeRequestAdded: onForgeChangeRequestAutoAttach,
-  });
-  const [cursorIndex, setCursorIndex] = useState(0);
-  const cursorPublication = useMemo(() => new AfterPaintPublication<number>(setCursorIndex), []);
+  const forgeAutoAttachRef = useRef<ReturnType<typeof useComposerForgeAutoAttach>>(null);
+  const [isForgeResolving, setIsForgeResolving] = useState(false);
+  const forgeConfiguration = useMemo(
+    () => ({
+      remoteUrl: resolveCheckoutRemoteUrl(checkoutStatusQuery.status),
+      attachments,
+      client,
+      isConnected,
+      serverId,
+      cwd,
+      supportsForgeSearch,
+      setAttachments: setSelectedAttachments,
+      onChangeRequestDetected: onForgeChangeRequestDetected,
+      onChangeRequestAdded: onForgeChangeRequestAutoAttach,
+    }),
+    [
+      checkoutStatusQuery.status,
+      attachments,
+      client,
+      isConnected,
+      serverId,
+      cwd,
+      supportsForgeSearch,
+      setSelectedAttachments,
+      onForgeChangeRequestDetected,
+      onForgeChangeRequestAutoAttach,
+    ],
+  );
+  const cursor = useMemo(() => createStore<number>(() => 0), []);
+  const cursorPublication = useMemo(
+    () => new AfterPaintPublication<number>((position) => cursor.setState(position)),
+    [cursor],
+  );
+  useEffect(() => () => cursorPublication.cancel(), [cursorPublication]);
+  const autocompleteRef = useRef<ComposerAutocompleteHandle>(null);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [isUploadingFile, setIsUploadingFile] = useState(false);
+  const [pendingFiles, setPendingFiles] = useState<PendingFileAttachment[]>([]);
+  const nextPendingFileId = useRef(0);
+  const isUploadingFile = pendingFiles.length > 0;
   const [pendingNativeImagePastes, setPendingNativeImagePastes] = useState(0);
   const [sendError, setSendError] = useState<string | null>(null);
   const [isMessageInputFocused, setIsMessageInputFocused] = useState(false);
@@ -1268,6 +1658,11 @@ function ComposerContentImpl({
     onChangeAttachments: setSelectedAttachments,
     anchorRef: attachButtonRef,
   });
+  const pluginClientSlashCommands = usePluginClientSlashCommands({
+    serverId,
+    workspaceId,
+    agentId,
+  });
   const isComposerLocked = resolveIsComposerLocked(submitBehavior, isSubmitLoading);
   const keyboardHandlerIdRef = useRef(
     `message-input:${serverId}:${agentId}:${Math.random().toString(36).slice(2)}`,
@@ -1282,6 +1677,35 @@ function ComposerContentImpl({
       onChangeText(text);
     },
     [onChangeText],
+  );
+
+  /**
+   * 139番の文字起こし結果を、入力欄のカーソル位置へ挿入する。
+   *
+   * DOM直操作(`insertIntoComposer`)ではなく入力欄自身のAPI(`replaceText`)を通すのは、
+   * `document.execCommand("insertText")`が「その時点でフォーカスされている編集可能要素」
+   * にしか効かず、iOS WKWebViewではネイティブからのイベントがユーザー操作由来でないため
+   * `focus()`が無視されるから(2026-10-21の「録音は始まるが文字が入らない」の主因)。
+   * 挿入できたかを返し、呼び出し側が失敗を可視化できるようにする。
+   */
+  const insertDictationText = useCallback(
+    (text: string): boolean => {
+      const input = messageInputRef.current;
+      if (!input) return false;
+      try {
+        const snapshot = input.getInputSnapshot();
+        const { start, end } = snapshot.selection;
+        const caret = start + text.length;
+        replaceUserInput(snapshot.text.slice(0, start) + text + snapshot.text.slice(end), {
+          start: caret,
+          end: caret,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [replaceUserInput],
   );
 
   const runClientSlashCommand = useCallback(
@@ -1319,34 +1743,26 @@ function ComposerContentImpl({
     ],
   );
 
-  const autocomplete = useAgentAutocomplete({
-    userInput,
-    cursorIndex,
-    setUserInput: replaceUserInput,
-    serverId,
-    agentId,
-    draftConfig: commandDraftConfig,
-    canExecuteClientSlashCommand: buildOutgoingAttachments(attachments).length === 0,
-    onClientSlashCommand: runClientSlashCommand,
-    onAutocompleteApplied: () => {
-      messageInputRef.current?.focus();
+  const runPluginClientSlashCommand = useCallback(
+    (resolved: { command: (typeof pluginClientSlashCommands)[number]; args: string }): boolean => {
+      if (blurOnSubmit) messageInputRef.current?.blur();
+      clearDraft("sent");
+      replaceUserInput("");
+      setSelectedAttachments([]);
+      resetSuppression();
+      setSendError(null);
+      executePluginClientSlashCommand({
+        command: resolved.command,
+        args: resolved.args,
+        onError(error) {
+          console.error("[Composer] Failed to run plugin client slash command:", error);
+          toastErrorRef.current(error instanceof Error ? error.message : String(error));
+        },
+      });
+      return true;
     },
-  });
-  const autocompleteOnKeyPressRef = useRef(autocomplete.onKeyPress);
-  autocompleteOnKeyPressRef.current = autocomplete.onKeyPress;
-  const selectAutocompleteOption = autocomplete.onSelectOption;
-  const handleAutocompleteSelect = useCallback(
-    (option: AutocompleteOption) =>
-      selectAutocompleteOption(option, messageInputRef.current?.getInputSnapshot()),
-    [selectAutocompleteOption],
+    [blurOnSubmit, clearDraft, replaceUserInput, resetSuppression, setSelectedAttachments],
   );
-
-  // Clear send error when user edits the input
-  useEffect(() => {
-    setCursorIndex((current) => Math.min(current, userInput.length));
-  }, [userInput.length]);
-
-  useEffect(() => () => cursorPublication.cancel(), [cursorPublication]);
 
   const { pickImages } = useImageAttachmentPicker();
   const { pickFiles } = useFilePicker();
@@ -1390,12 +1806,64 @@ function ComposerContentImpl({
     });
   }, []);
 
+  // Phone layout: the selection bar's "comment" drops the quote into this regular composer
+  // (above the keyboard) instead of floating its own card.
+  const quoteRequest = useToposComposerCollapse((state) => state.quoteRequest);
+  const clearQuoteRequest = useToposComposerCollapse((state) => state.clearQuoteRequest);
+  useEffect(() => {
+    if (!quoteRequest || quoteRequest.agentId !== agentId) return;
+    const current = textSource.getSnapshot();
+    const quoted = quoteRequest.quote
+      .trim()
+      .split("\n")
+      .map((line) => `> ${line}`)
+      .join("\n");
+    const prefix = current.trim() ? `${current.replace(/\s+$/, "")}\n\n` : "";
+    replaceUserInput(`${prefix}${quoted}\n\n`);
+    useToposComposerCollapse.getState().setQuoteCommentPending(true);
+    clearQuoteRequest();
+    // The composer may have just unfolded from display:none; focus after it paints.
+    setTimeout(() => {
+      messageInputRef.current?.focus();
+      closeKeyboardWarmup();
+    }, 50);
+  }, [agentId, clearQuoteRequest, quoteRequest, replaceUserInput, textSource]);
+
+  // Desktop right-click "resend": bring a sent prompt back into the composer to edit and send again.
+  const resendRequest = useToposComposerCollapse((state) => state.resendRequest);
+  const clearResendRequest = useToposComposerCollapse((state) => state.clearResendRequest);
+  useEffect(() => {
+    if (!resendRequest || resendRequest.agentId !== agentId) return;
+    replaceUserInput(resendRequest.text);
+    clearResendRequest();
+    setTimeout(() => messageInputRef.current?.focus(), 50);
+  }, [agentId, clearResendRequest, replaceUserInput, resendRequest]);
+
+  const focusRequest = useToposComposerCollapse((state) => state.focusRequest);
+  const lastFocusRequestRef = useRef(focusRequest);
+  useEffect(() => {
+    if (focusRequest === lastFocusRequestRef.current) return;
+    lastFocusRequestRef.current = focusRequest;
+    // The unfold and this request land in the same commit, so the field is already displayed:
+    // focus right away, and retry on the next frame in case it was not laid out yet.
+    messageInputRef.current?.focus();
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement?.tagName !== "TEXTAREA") messageInputRef.current?.focus();
+      closeKeyboardWarmup();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusRequest]);
+
   const handleWorkspaceFileDropped = useCallback(
     (payload: WorkspaceFileDragPayload) => {
       if (!workspaceId) {
         return;
       }
-      const attachment = resolveWorkspaceFileDrop({ payload, serverId, workspaceId });
+      const attachment = resolveWorkspaceFileDrop({
+        payload,
+        serverId,
+        workspaceId,
+      });
       if (!attachment) {
         return;
       }
@@ -1413,7 +1881,11 @@ function ComposerContentImpl({
     async (text: string, submitAttachments: ComposerAttachment[]) => {
       onMessageSent?.();
       if (onSubmitMessageRef.current) {
-        await onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
+        await onSubmitMessageRef.current({
+          text,
+          attachments: submitAttachments,
+          cwd,
+        });
         return;
       }
       if (!sendAgentMessageRef.current) {
@@ -1456,8 +1928,10 @@ function ComposerContentImpl({
         activeTurnBehavior,
         activeTurnId:
           activeTurnBehavior === "steer"
-            ? (useSessionStore.getState().sessions[serverId]?.agents.get(targetAgentId)?.activeTurn
-                ?.turnId ?? undefined)
+            ? (selectAgentTurnPresentation(
+                useSessionStore.getState().sessions[serverId],
+                targetAgentId,
+              ).turnId ?? undefined)
             : undefined,
       });
       onAttentionPromptSend?.();
@@ -1474,8 +1948,6 @@ function ComposerContentImpl({
   const isCancellingAgent = useSessionStore(
     (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isCancelling,
   );
-  const beginAgentCancellation = useSessionStore((state) => state.beginAgentCancellation);
-  const settleAgentCancellation = useSessionStore((state) => state.settleAgentCancellation);
   const isAgentRunning = hasActiveTurn;
   // Queueing behind a permission prompt would strand the message: the turn is
   // parked until the request is answered.
@@ -1500,6 +1972,29 @@ function ComposerContentImpl({
     }),
     [serverId, setQueuedMessages],
   );
+
+  const submitQueuedMessage = useCallback(
+    ({
+      text: queuedText,
+      attachments: queuedAttachments,
+    }: {
+      text: string;
+      attachments: ComposerAttachment[];
+    }) => submitMessage(queuedText, queuedAttachments),
+    [submitMessage],
+  );
+
+  const { autoDrainState, resumeAutoDrain } = useComposerAutoDrainQueue({
+    agentId,
+    activeSendBehavior,
+    isCancellingAgent,
+    isConnected,
+    isAgentRunning,
+    queuedMessages,
+    queue: queueWriter,
+    submitMessage: submitQueuedMessage,
+    failedToSendMessage: t("composer.errors.failedToSend"),
+  });
 
   const queueMessage = useCallback(
     (queuedMessage: string, queuedAttachments: ComposerAttachment[]) => {
@@ -1595,6 +2090,12 @@ function ComposerContentImpl({
       if (clientSlashCommand && runClientSlashCommand(clientSlashCommand)) {
         return;
       }
+      const pluginSlashCommand = resolvePluginClientSlashCommand({
+        text: payload.text,
+        hasAttachments: outgoingAttachments.length > 0,
+        commands: pluginClientSlashCommands,
+      });
+      if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
 
       if (blurOnSubmit) {
         messageInputRef.current?.blur();
@@ -1606,18 +2107,31 @@ function ComposerContentImpl({
       blurOnSubmit,
       buildOutgoingAttachments,
       runClientSlashCommand,
+      pluginClientSlashCommands,
+      runPluginClientSlashCommand,
       sendMessageWithContent,
     ],
   );
 
+  const toposChatStyleForPick = useSettings((settings) => settings.toposChatStyle);
   const handlePickImage = useCallback(async () => {
     const newImages = await pickAndPersistImages({
-      pickImages,
+      pickImages:
+        toposChatStyleForPick && isWeb && !isElectronRuntime() ? pickWebImages : pickImages,
       persister: composerImageAttachmentPersister,
     });
     if (newImages.length === 0) return;
     addImages(newImages);
-  }, [addImages, pickImages]);
+  }, [addImages, pickImages, toposChatStyleForPick]);
+
+  const handleCaptureImage = useCallback(async () => {
+    const newImages = await pickAndPersistImages({
+      pickImages: captureCameraImage,
+      persister: composerImageAttachmentPersister,
+    });
+    if (newImages.length === 0) return;
+    addImages(newImages);
+  }, [addImages]);
 
   const handlePasteImage = useCallback(async () => {
     try {
@@ -1663,23 +2177,19 @@ function ComposerContentImpl({
     [addImages, t],
   );
 
-  const uploadPickedFiles = useCallback(
-    async (files: PickedFile[]) => {
+  const uploadSelectedFiles = useCallback(
+    async (files: SelectedFile[]) => {
       if (files.length === 0) return;
       if (!client) {
         toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
         return;
       }
 
-      const oversized = files.find((f) => f.bytes.byteLength > MAX_FILE_SIZE_BYTES);
-      if (oversized) {
-        toastErrorRef.current(
-          t("composer.errors.fileTooLarge", { size: "50MB", fileName: oversized.fileName }),
-        );
-        return;
-      }
-
-      setIsUploadingFile(true);
+      const placeholders = files.map((file) => ({
+        id: nextPendingFileId.current++,
+        file,
+      }));
+      setPendingFiles((pending) => [...pending, ...placeholders]);
       try {
         const uploaded = await uploadFileAttachments({ client, files });
         addFiles(uploaded);
@@ -1689,11 +2199,46 @@ function ComposerContentImpl({
           error instanceof Error ? error.message : t("composer.errors.uploadFailed"),
         );
       } finally {
-        setIsUploadingFile(false);
+        setPendingFiles((pending) => pending.filter((entry) => !placeholders.includes(entry)));
       }
     },
     [addFiles, client, t],
   );
+
+  const handleIosNativePick = useCallback(async () => {
+    const files = await pickWebAnyFiles();
+    if (!files) return;
+    const rasterTypes = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
+    const images = files.filter((file) => rasterTypes.has(file.type));
+    const others = files.filter((file) => !rasterTypes.has(file.type));
+    if (images.length > 0) {
+      const newImages = await pickAndPersistImages({
+        pickImages: async () =>
+          images.map((file) => ({
+            source: { kind: "blob" as const, blob: file },
+            mimeType: file.type,
+            fileName: file.name || null,
+          })),
+        persister: composerImageAttachmentPersister,
+      });
+      if (newImages.length > 0) addImages(newImages);
+    }
+    if (others.length > 0) {
+      try {
+        await uploadSelectedFiles(
+          others.map((file) => ({
+            fileName: file.name,
+            mimeType: file.type || "application/octet-stream",
+            readBytes: async () => new Uint8Array(await file.arrayBuffer()),
+          })),
+        );
+      } catch (error) {
+        toastErrorRef.current(
+          error instanceof Error ? error.message : t("composer.errors.uploadFailed"),
+        );
+      }
+    }
+  }, [addImages, t, uploadSelectedFiles]);
 
   const handlePickFile = useCallback(async () => {
     if (!client) {
@@ -1703,25 +2248,25 @@ function ComposerContentImpl({
     try {
       const files = await pickFiles();
       if (!files) return;
-      await uploadPickedFiles(files);
+      await uploadSelectedFiles(files);
     } catch (error) {
       console.error("[Composer] Failed to upload file:", error);
       toastErrorRef.current(
         error instanceof Error ? error.message : t("composer.errors.uploadFailed"),
       );
     }
-  }, [client, pickFiles, t, uploadPickedFiles]);
+  }, [client, pickFiles, t, uploadSelectedFiles]);
 
   const handleGenericFilesDropped = useCallback(
     async (items: DroppedItem[]) => {
       try {
-        const files = await droppedItemsToPickedFiles(items);
+        const files = droppedItemsToSelectedFiles(items);
         if (files.length === 0) return;
         if (!client || !isConnected) {
           toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
           return;
         }
-        await uploadPickedFiles(files);
+        await uploadSelectedFiles(files);
       } catch (error) {
         console.error("[Composer] Failed to upload dropped files:", error);
         toastErrorRef.current(
@@ -1729,12 +2274,12 @@ function ComposerContentImpl({
         );
       }
     },
-    [client, isConnected, t, uploadPickedFiles],
+    [client, isConnected, t, uploadSelectedFiles],
   );
 
   const handleRemoveAttachment = useCallback(
     (index: number) => {
-      forgeAutoAttach.markForgeAttachmentRemoved(selectedAttachments[index]);
+      forgeAutoAttachRef.current?.markForgeAttachmentRemoved(selectedAttachments[index]);
       const didRemoveWorkspaceAttachment = removeAttachment({
         selectedAttachments,
         index,
@@ -1743,10 +2288,14 @@ function ComposerContentImpl({
         return;
       }
       setSelectedAttachments((prev) =>
-        removeComposerAttachmentAtIndex({ attachments: prev, index, deleteAttachments }),
+        removeComposerAttachmentAtIndex({
+          attachments: prev,
+          index,
+          deleteAttachments,
+        }),
       );
     },
-    [forgeAutoAttach, removeAttachment, selectedAttachments, setSelectedAttachments],
+    [removeAttachment, selectedAttachments, setSelectedAttachments],
   );
 
   const handleOpenAttachment = useCallback(
@@ -1773,7 +2322,7 @@ function ComposerContentImpl({
       isConnected,
     });
     if (!cancellation) return;
-    const requestId = beginAgentCancellation(serverId, targetAgentId);
+    const requestId = getHostRuntimeStore().beginAgentCancellation(serverId, targetAgentId);
     void cancellation
       .catch((error) => {
         const message = resolveErrorMessage(error);
@@ -1782,27 +2331,14 @@ function ComposerContentImpl({
         }
       })
       .finally(() => {
-        settleAgentCancellation(serverId, targetAgentId, requestId);
+        getHostRuntimeStore().settleAgentCancellation(serverId, targetAgentId, requestId);
       });
     messageInputRef.current?.focus();
-  }, [
-    beginAgentCancellation,
-    client,
-    isAgentRunning,
-    isCancellingAgent,
-    isConnected,
-    serverId,
-    settleAgentCancellation,
-  ]);
+  }, [client, isAgentRunning, isCancellingAgent, isConnected, serverId]);
 
   const focusMessageInputForKeyboardAction = useCallback(() => {
     focusMessageInputWithPlatformStrategy(messageInputRef);
   }, []);
-
-  const { style: keyboardAnimatedStyle } = useKeyboardShiftStyle({
-    mode: "translate",
-    enabled: !externalKeyboardShift,
-  });
 
   const isVoiceModeForAgent = resolveIsVoiceModeForAgent(voice, serverId, agentId);
 
@@ -1860,16 +2396,29 @@ function ComposerContentImpl({
       if (clientSlashCommand && runClientSlashCommand(clientSlashCommand)) {
         return;
       }
+      const pluginSlashCommand = resolvePluginClientSlashCommand({
+        text: payload.text,
+        hasAttachments: outgoingAttachments.length > 0,
+        commands: pluginClientSlashCommands,
+      });
+      if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
       queueMessage(payload.text, outgoingAttachments);
     },
-    [attachments, buildOutgoingAttachments, queueMessage, runClientSlashCommand],
+    [
+      attachments,
+      buildOutgoingAttachments,
+      pluginClientSlashCommands,
+      queueMessage,
+      runClientSlashCommand,
+      runPluginClientSlashCommand,
+    ],
   );
 
-  const hasSendableContent = userInput.trim().length > 0 || selectedAttachments.length > 0;
+  const hasSendableContent = hasText || selectedAttachments.length > 0;
 
   // Handle keyboard navigation for command autocomplete.
   const handleCommandKeyPress = useCallback(
-    (event: ComposerKeyPressEvent) => autocompleteOnKeyPressRef.current(event),
+    (event: ComposerKeyPressEvent) => autocompleteRef.current?.onKeyPress(event) ?? false,
     [],
   );
 
@@ -1924,12 +2473,14 @@ function ComposerContentImpl({
         isVoiceSwitching={isVoiceSwitching}
         realtimeVoiceButtonStyle={realtimeVoiceButtonStyle}
         voiceToggleKeys={voiceToggleKeys}
+        insertDictationText={insertDictationText}
         t={t}
       />
     ),
     [
       buttonIconSize,
       handleToggleRealtimeVoice,
+      insertDictationText,
       hasAgent,
       hasSendableContent,
       isAgentRunning,
@@ -1944,39 +2495,30 @@ function ComposerContentImpl({
     ],
   );
 
-  const { contextWindowMaxTokens, contextWindowUsedTokens } = resolveContextWindowValues(
-    agentState.contextWindowMaxTokens,
-    agentState.contextWindowUsedTokens,
-  );
-
-  const contextWindowPending = agentState.status === "initializing" || isAgentRunning;
   const contextWindowMeterGlyphSize = isCompactLayout ? ICON_SIZE.md : buttonIconSize;
-
-  const contextWindowMeter = useMemo(
+  const beforeVoiceContent = useMemo(
     () =>
-      renderContextWindowMeter(
-        contextWindowMaxTokens,
-        contextWindowUsedTokens,
-        agentState.totalCostUsd,
-        false,
-        serverId,
-        agentState.provider,
-        contextWindowPending,
-        contextWindowMeterGlyphSize,
-      ),
+      hasAgent ? (
+        <View style={styles.contextWindowMeterSlot}>
+          <ContextWindowMeter
+            serverId={serverId}
+            agentId={agentId}
+            maxTokens={agentState.contextWindowMaxTokens}
+            usedTokens={agentState.contextWindowUsedTokens}
+            totalCostUsd={agentState.totalCostUsd}
+            glyphSize={contextWindowMeterGlyphSize}
+          />
+        </View>
+      ) : null,
     [
-      contextWindowMaxTokens,
-      contextWindowUsedTokens,
-      agentState.totalCostUsd,
+      hasAgent,
       serverId,
-      agentState.provider,
-      contextWindowPending,
+      agentId,
+      agentState.contextWindowMaxTokens,
+      agentState.contextWindowUsedTokens,
+      agentState.totalCostUsd,
       contextWindowMeterGlyphSize,
     ],
-  );
-  const beforeVoiceContent = useMemo(
-    () => resolveContextWindowPlacement(contextWindowMeter, hasAgent),
-    [contextWindowMeter, hasAgent],
   );
 
   const hasGithubAttachment = useMemo(
@@ -2028,7 +2570,44 @@ function ComposerContentImpl({
     [githubSearchItems, githubSearchQueryTrimmed],
   );
 
+  const toposChatStyle = useSettings((settings) => settings.toposChatStyle);
   const attachmentMenuItems = useMemo<AttachmentMenuItem[]>(() => {
+    if (toposChatStyle && isWeb && isIosWeb()) {
+      // iPhone/iPad: AttachmentDropdown renders a plain button that opens the iOS native sheet.
+      return [
+        {
+          id: "ios-native-picker",
+          label: "添付",
+          onSelect: () => void handleIosNativePick(),
+        },
+      ];
+    }
+    if (toposChatStyle && isWeb) {
+      const toposItems: AttachmentMenuItem[] = [
+        { id: "image", label: "写真", onSelect: () => void handlePickImage() },
+        {
+          id: "file",
+          label: "ファイル",
+          onSelect: () => void handlePickFile(),
+        },
+        {
+          id: "camera",
+          label: "撮影",
+          onSelect: () => void handleCaptureImage(),
+        },
+        {
+          id: "github",
+          label: t("composer.attachments.addIssueOrPr", {
+            context: forgePresentation.changeRequestContext,
+          }),
+          onSelect: () => {
+            setIsGithubPickerOpen(true);
+          },
+        },
+        ...pluginAttachments.menuItems,
+      ];
+      return toposItems;
+    }
     const items: AttachmentMenuItem[] = [
       {
         id: "image",
@@ -2073,6 +2652,9 @@ function ComposerContentImpl({
     return items;
   }, [
     forgePresentation,
+    toposChatStyle,
+    handleIosNativePick,
+    handleCaptureImage,
     handlePasteImage,
     handlePickFile,
     handlePickImage,
@@ -2085,19 +2667,14 @@ function ComposerContentImpl({
       const nextAttachments = toggleForgeAttachmentFromPicker({
         current: attachments,
         item,
-        markForgeAttachmentRemoved: forgeAutoAttach.markForgeAttachmentRemoved,
+        markForgeAttachmentRemoved: (attachment) =>
+          forgeAutoAttachRef.current?.markForgeAttachmentRemoved(attachment),
       });
       setSelectedAttachments(nextAttachments);
       setIsGithubPickerOpen(false);
       setGithubSearchQuery("");
     },
-    [
-      attachments,
-      forgeAutoAttach,
-      setSelectedAttachments,
-      setGithubSearchQuery,
-      setIsGithubPickerOpen,
-    ],
+    [attachments, setSelectedAttachments, setGithubSearchQuery, setIsGithubPickerOpen],
   );
 
   const leftContent = useMemo(
@@ -2122,10 +2699,10 @@ function ComposerContentImpl({
       if (isWeb) {
         cursorPublication.stage(selection.start);
       } else {
-        setCursorIndex(selection.start);
+        cursor.setState(selection.start);
       }
     },
-    [cursorPublication],
+    [cursorPublication, cursor],
   );
 
   const handleFocusChange = useCallback(
@@ -2178,19 +2755,22 @@ function ComposerContentImpl({
     [githubSearchItems, selectedAttachments, handleToggleGithubItem],
   );
 
-  const composerContainerStyle = useMemo(
-    () => [animatedStaticStyles.container, keyboardAnimatedStyle],
-    [keyboardAnimatedStyle],
-  );
+  const toposChatStyleForGap = useSettings((settings) => settings.toposChatStyle);
+  const toposTyping = useToposTypingOnTouch(toposChatStyleForGap);
   const inputAreaContainerStyle = useMemo(
-    () => [styles.inputAreaContainer, isComposerLocked && styles.inputAreaLocked],
-    [isComposerLocked],
+    () => [
+      styles.inputAreaContainer,
+      isComposerLocked && styles.inputAreaLocked,
+      toposTyping && toposKeyboardFlushStyle,
+    ],
+    [isComposerLocked, toposTyping],
   );
 
   const attachmentTray = useMemo(
     () =>
       renderAttachmentTray({
         selectedAttachments,
+        pendingFiles,
         isComposerLocked,
         handleOpenAttachment,
         handleRemoveAttachment,
@@ -2201,10 +2781,20 @@ function ComposerContentImpl({
           openGithub: (kind: string, numberLabel: string) =>
             t("composer.attachments.openGithub", { kind, number: numberLabel }),
           removeGithub: (kind: string, numberLabel: string) =>
-            t("composer.attachments.removeGithub", { kind, number: numberLabel }),
+            t("composer.attachments.removeGithub", {
+              kind,
+              number: numberLabel,
+            }),
         },
       }),
-    [handleOpenAttachment, handleRemoveAttachment, isComposerLocked, selectedAttachments, t],
+    [
+      handleOpenAttachment,
+      handleRemoveAttachment,
+      isComposerLocked,
+      selectedAttachments,
+      pendingFiles,
+      t,
+    ],
   );
 
   const queueList = useMemo(
@@ -2219,12 +2809,33 @@ function ComposerContentImpl({
     [handleEditQueuedMessage, handleSendQueuedNow, queuedMessages, t],
   );
 
+  const autocompleteConfiguration = useMemo(
+    () => ({
+      setUserInput: replaceUserInput,
+      serverId,
+      agentId,
+      draft: commandDraft,
+      canExecuteClientSlashCommand: buildOutgoingAttachments(attachments).length === 0,
+      onClientSlashCommand: runClientSlashCommand,
+      pluginClientSlashCommands,
+    }),
+    [
+      replaceUserInput,
+      serverId,
+      agentId,
+      commandDraft,
+      buildOutgoingAttachments,
+      attachments,
+      runClientSlashCommand,
+      pluginClientSlashCommands,
+    ],
+  );
   const messageInputContainerRef = useRef<View>(null);
 
   const isSubmitLoadingVisible =
     isProcessing || isSubmitLoading || isUploadingFile || pendingNativeImagePastes > 0;
   const isSubmitDisabled =
-    isSubmitLoadingVisible || (waitForForgeAutoAttachOnSubmit && forgeAutoAttach.isResolving);
+    isSubmitLoadingVisible || (waitForForgeAutoAttachOnSubmit && isForgeResolving);
 
   // Disable drops while submitting/uploading: the submit path clears and restores attachments,
   // so a drop in that window would be lost or land on a locked draft. `disabled` hides the
@@ -2238,7 +2849,8 @@ function ComposerContentImpl({
     { disabled: isSubmitLoadingVisible },
   );
 
-  const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint;
+  // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
+  const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
   const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
   const sendErrorNode = useMemo(
     () =>
@@ -2249,10 +2861,39 @@ function ComposerContentImpl({
       ) : null,
     [sendError],
   );
+  const autoDrainHaltedNode = useMemo(
+    () =>
+      autoDrainState.phase === "halted" ? (
+        <View style={styles.autoDrainHaltedRow}>
+          <Text accessibilityRole="alert" style={styles.autoDrainHaltedText}>
+            {t("composer.autoQueue.halted", {
+              reason: t(
+                autoDrainHaltReasonKey(autoDrainState.reason.code),
+                "message" in autoDrainState.reason
+                  ? { message: autoDrainState.reason.message }
+                  : undefined,
+              ),
+            })}
+          </Text>
+          <Pressable
+            onPress={resumeAutoDrain}
+            disabled={isCancellingAgent}
+            style={[
+              styles.autoDrainResumeButton,
+              isCancellingAgent ? styles.buttonDisabled : undefined,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={t("composer.autoQueue.resume")}
+          >
+            <Text style={styles.autoDrainResumeText}>{t("composer.autoQueue.resume")}</Text>
+          </Pressable>
+        </View>
+      ) : null,
+    [autoDrainState, resumeAutoDrain, t, isCancellingAgent],
+  );
   const githubEmptyText = githubSearchResultsQuery.isFetching
     ? t("composer.github.searching")
     : t("composer.github.noResults");
-  const autocompleteVisible = autocomplete.isVisible && mode.showAutocomplete;
 
   return (
     <>
@@ -2266,32 +2907,37 @@ function ComposerContentImpl({
         focusMessageInputForKeyboardAction={focusMessageInputForKeyboardAction}
         isMessageInputFocused={isMessageInputFocused}
       />
-      <Animated.View style={composerContainerStyle}>
+      <View style={animatedStaticStyles.container}>
         <AttachmentLightbox source={lightboxSource} onClose={handleLightboxClose} />
         {/* Input area */}
         <View style={inputAreaContainerStyle}>
           <View style={styles.inputAreaContent}>
             {queueList}
             {sendErrorNode}
+            {autoDrainHaltedNode}
 
             <View ref={messageInputContainerRef} style={styles.messageInputContainer}>
-              <ComposerAutocomplete
-                visible={autocompleteVisible}
+              <ComposerAutocompleteBinding
+                text={textSource}
+                cursor={cursor}
+                inputRef={messageInputRef}
                 anchorRef={messageInputContainerRef}
-                options={autocomplete.options}
-                selectedIndex={autocomplete.selectedIndex}
-                onSelect={handleAutocompleteSelect}
-                isLoading={autocomplete.isLoading}
-                errorMessage={autocomplete.errorMessage}
-                loadingText={autocomplete.loadingText}
-                emptyText={autocomplete.emptyText}
+                show={mode.showAutocomplete}
+                ref={autocompleteRef}
+                configuration={autocompleteConfiguration}
+              />
+              <ComposerForgeBinding
+                text={textSource}
+                configuration={forgeConfiguration}
+                ref={forgeAutoAttachRef}
+                onResolvingChange={setIsForgeResolving}
               />
 
               {/* MessageInput handles everything: text, dictation, attachments, all buttons */}
               <RenderProfile id="MessageInput">
                 <StableMessageInput
                   ref={messageInputRef}
-                  value={userInput}
+                  value={textSource.getSnapshot()}
                   onChangeText={setUserInput}
                   onSubmit={handleSubmit}
                   hasExternalContent={hasExternalContent}
@@ -2336,6 +2982,7 @@ function ComposerContentImpl({
                   submitLabel={submitLabel}
                 />
               </RenderProfile>
+              <ToposMinimizeButton />
               <Combobox
                 options={githubSearchOptions}
                 value=""
@@ -2360,7 +3007,7 @@ function ComposerContentImpl({
             </View>
           </View>
         </View>
-      </Animated.View>
+      </View>
     </>
   );
 }
@@ -2368,16 +3015,34 @@ function ComposerContentImpl({
 const animatedStaticStyles = RNStyleSheet.create({
   container: {
     flexDirection: "column",
+    // Propagate the viewport's height constraint down to the scrolling input.
+    flexShrink: 1,
     position: "relative",
   },
 });
 
 const styles = StyleSheet.create((theme: Theme) => ({
+  toposMinimizeButton: {
+    // Inside the input card's top-right corner (messageInputContainer is position: relative).
+    position: "absolute",
+    top: 8,
+    right: 8,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: theme.colors.surface2,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 5,
+  },
   borderSeparator: {
     height: theme.borderWidth[1],
     backgroundColor: theme.colors.border,
   },
   inputAreaContainer: {
+    flexShrink: 1,
     position: "relative",
     minHeight: FOOTER_HEIGHT,
     marginHorizontal: "auto",
@@ -2391,11 +3056,13 @@ const styles = StyleSheet.create((theme: Theme) => ({
     opacity: 0.6,
   },
   inputAreaContent: {
+    flexShrink: 1,
     width: "100%",
-    maxWidth: MAX_CONTENT_WIDTH,
+    maxWidth: theme.contentMaxWidth,
     gap: theme.spacing[3],
   },
   messageInputContainer: {
+    flexShrink: 1,
     position: "relative",
     width: "100%",
     gap: theme.spacing[3],
@@ -2496,20 +3163,56 @@ const styles = StyleSheet.create((theme: Theme) => ({
     color: theme.colors.palette.red[500],
     fontSize: theme.fontSize.base,
   },
+  autoDrainHaltedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+  },
+  autoDrainHaltedText: {
+    flexShrink: 1,
+    color: theme.colors.palette.red[500],
+    fontSize: theme.fontSize.base,
+  },
+  autoDrainResumeButton: {
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surface2,
+  },
+  autoDrainResumeText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+  },
 })) as unknown as Record<string, object>;
 
+const ThemedAttachmentSpinner = withUnistyles(LoadingSpinner);
 const ThemedPencil = withUnistyles(Pencil);
+const ThemedMinus = withUnistyles(Minus);
 const ThemedArrowUp = withUnistyles(ArrowUp);
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
 const ThemedCircleDot = withUnistyles(CircleDot);
 const ThemedAudioLines = withUnistyles(AudioLines);
+const ThemedEllipsis = withUnistyles(Ellipsis);
+const ThemedMic = withUnistyles(Mic);
+const ThemedMicOff = withUnistyles(MicOff);
+/** 139番の音声入力が失敗した時のマイク表示(失敗を無言にしないための色)。 */
+const dictationErrorIconMapping = (theme: Theme) => ({
+  color: theme.colors.destructive,
+});
 const ThemedPaperclip = withUnistyles(Paperclip);
 const ThemedImageIcon = withUnistyles(ImageIcon);
 const ThemedClipboardPaste = withUnistyles(ClipboardPaste);
 const ThemedFileText = withUnistyles(FileText);
-const iconForegroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
-const iconForegroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-const iconAccentForegroundMapping = (theme: Theme) => ({ color: theme.colors.accentForeground });
+const iconForegroundMapping = (theme: Theme) => ({
+  color: theme.colors.foreground,
+});
+const iconForegroundMutedMapping = (theme: Theme) => ({
+  color: theme.colors.foregroundMuted,
+});
+const iconAccentForegroundMapping = (theme: Theme) => ({
+  color: theme.colors.accentForeground,
+});
 
 function renderForgeAttachmentIcon(icon: string): ReactElement {
   return (
@@ -2524,3 +3227,7 @@ const githubIssuePillIcon = (
   <ThemedCircleDot size={ICON_SIZE.sm} uniProps={iconForegroundMutedMapping} />
 );
 const filePillIcon = <ThemedFileText size={ICON_SIZE.sm} uniProps={iconForegroundMutedMapping} />;
+
+const pendingFilePillIcon = (
+  <ThemedAttachmentSpinner size={18} uniProps={iconForegroundMutedMapping} />
+);

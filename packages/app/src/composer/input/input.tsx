@@ -1,6 +1,8 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { useSettings } from "@/hooks/use-settings";
 import {
   View,
+  Pressable,
   Text,
   useWindowDimensions,
   NativeSyntheticEvent,
@@ -23,6 +25,7 @@ import { useTranslation } from "react-i18next";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { ArrowUp, Mic, MicOff, CornerDownLeft, Plus, Square } from "lucide-react-native";
 import { useDictation } from "@/hooks/use-dictation";
+import { getDictation139Bridge } from "@/utils/dictation139-bridge";
 import { DictationOverlay } from "@/components/dictation-controls";
 import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -271,9 +274,27 @@ function AttachmentDropdown({
   addAttachmentLabel: string;
 }) {
   const isButtonDisabled = !isConnected || disabled;
+  const toposChatStyle = useSettings((settings) => settings.toposChatStyle);
+  const toposPopover = toposChatStyle && isWeb;
   if (!visible) return null;
+  const iosDirect = attachmentMenuItems.find((item) => item.id === "ios-native-picker");
+  if (toposPopover && iosDirect) {
+    // iOS: skip our menu; the tap itself opens the OS sheet (Photo Library / Take Photo / Choose Files).
+    return (
+      <Pressable
+        disabled={isButtonDisabled}
+        accessibilityLabel={addAttachmentLabel}
+        accessibilityRole="button"
+        testID="message-input-attach-button"
+        style={attachButtonStyle as React.ComponentProps<typeof Pressable>["style"]}
+        onPress={iosDirect.onSelect}
+      >
+        {renderAttachButtonIcon}
+      </Pressable>
+    );
+  }
   return (
-    <DropdownMenu compactMode="sheet">
+    <DropdownMenu compactMode={toposPopover ? "popover" : "sheet"}>
       <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger
@@ -294,7 +315,7 @@ function AttachmentDropdown({
         side="top"
         align="start"
         offset={8}
-        minWidth={220}
+        minWidth={toposPopover ? 176 : 220}
         testID="message-input-attachment-menu"
         sheetTitle={addAttachmentLabel}
       >
@@ -1197,7 +1218,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const voiceMuteToggleKeys = useShortcutKeys("voice-mute-toggle");
     const dictationToggleKeys = useShortcutKeys("dictation-toggle");
     const focusInputKeys = useShortcutKeys("focus-message-input");
+    const toposChatStyle = useSettings((settings) => settings.toposChatStyle);
     const [isInputFocused, setIsInputFocused] = useState(false);
+    // On phones the minimize button is hidden while typing, so its padding goes too.
+    const hidesMinimizeWhileTyping =
+      isInputFocused &&
+      isWeb &&
+      typeof window !== "undefined" &&
+      Boolean(window.matchMedia?.("(pointer: coarse)").matches);
     // Web text is DOM-owned between deferred draft publications. The action button only needs
     // this boundary, so publish empty/non-empty transitions without rerendering for every key.
     const initialHasLiveText = value.trim().length > 0;
@@ -1211,8 +1239,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const selectionRef = useRef({ start: value.length, end: value.length });
     const appliedTextReplacementKeyRef = useRef(textReplacement.key);
     const webTextareaRef = useRef<HTMLElement | null>(null);
+    const getLiveText = useCallback(() => valueRef.current, []);
     const composerHeight = useComposerHeight({
-      value,
+      getText: getLiveText,
       textareaRef: webTextareaRef,
       minHeight: MIN_INPUT_HEIGHT,
       maxHeight: maxInputHeight,
@@ -1239,8 +1268,15 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         updateComposerHeightForText?.(valueRef.current, nextText);
         valueRef.current = nextText;
         updateLiveTextPresence(nextText);
-        selectionRef.current = selection ?? { start: nextText.length, end: nextText.length };
-        textInputRef.current?.replaceText(nextText, selection);
+        selectionRef.current = selection ?? {
+          start: nextText.length,
+          end: nextText.length,
+        };
+        if (nextText === "") {
+          textInputRef.current?.reset();
+        } else {
+          textInputRef.current?.replaceText(nextText, selection);
+        }
         onChangeText(nextText);
       },
       [onChangeText, updateComposerHeightForText, updateLiveTextPresence],
@@ -1292,7 +1328,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       updateComposerHeightForText?.(valueRef.current, textReplacement.text);
       valueRef.current = textReplacement.text;
       updateLiveTextPresence(textReplacement.text);
-      textInputRef.current?.replaceText(textReplacement.text);
+      if (textReplacement.text === "") {
+        textInputRef.current?.reset();
+      } else {
+        textInputRef.current?.replaceText(textReplacement.text);
+      }
     }, [textReplacement, updateComposerHeightForText, updateLiveTextPresence]);
 
     useEffect(() => {
@@ -1639,6 +1679,35 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       t,
     });
 
+    // Touches that start in the textarea must not reach ancestor gesture handlers (sidebar
+    // swipe etc.), which stole the caret-placing tap near the left edge on iPhone.
+    useEffect(() => {
+      if (!isWeb || !toposChatStyle) return undefined;
+      const el = getWebTextArea() as unknown as HTMLElement | null;
+      if (!el?.addEventListener) return undefined;
+      const stop = (event: Event) => event.stopPropagation();
+      const types = ["pointerdown", "touchstart", "touchmove"];
+      for (const type of types) el.addEventListener(type, stop);
+      return () => {
+        for (const type of types) el.removeEventListener(type, stop);
+      };
+    }, [toposChatStyle, getWebTextArea]);
+
+    // Topos style on touch: tapping the send button would blur the textarea and drop the
+    // keyboard. Cancelling the synthesized mousedown keeps focus (click still fires).
+    useEffect(() => {
+      if (!isWeb || !toposChatStyle || typeof document === "undefined") return undefined;
+      const handleMouseDown = (event: MouseEvent) => {
+        const target = event.target as Element | null;
+        const button = target?.closest?.('[role="button"]');
+        if (!button || button.getAttribute("aria-label") !== submitAccessibilityLabel) return;
+        if (!button.closest('[data-testid="message-input-root"]')) return;
+        if (document.activeElement?.tagName === "TEXTAREA") event.preventDefault();
+      };
+      document.addEventListener("mousedown", handleMouseDown, true);
+      return () => document.removeEventListener("mousedown", handleMouseDown, true);
+    }, [toposChatStyle, submitAccessibilityLabel]);
+
     const voiceButtonAccessibilityLabel = resolveVoiceAccessibilityLabel({
       isRealtimeVoiceForCurrentAgent,
       isMuted: Boolean(voice?.isMuted),
@@ -1726,8 +1795,17 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     // `fontFamily` here is silently dropped while every other property lands.
     // An inline style outranks both classes. See docs/unistyles.md.
     const textInputStyle = useMemo(
-      () => [styles.textInput, mode.isMonospace && styles.textInputMonospace, composerHeightStyle],
-      [composerHeightStyle, mode.isMonospace],
+      () => [
+        styles.textInput,
+        mode.isMonospace && styles.textInputMonospace,
+        composerHeightStyle,
+        // Keep text clear of the minimize button pinned to the card's top-right corner.
+        isWeb &&
+          toposChatStyle &&
+          !hidesMinimizeWhileTyping &&
+          styles.toposTextInputClearOfMinimize,
+      ],
+      [composerHeightStyle, mode.isMonospace, toposChatStyle, hidesMinimizeWhileTyping],
     );
     // Static content has no textarea to mirror, so it grows with its own text
     // instead of the measured input height.
@@ -1810,7 +1888,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
               onSelectionChange={handleSelectionChange}
               onPasteImages={onPasteImages}
               onPasteError={handlePasteError}
-              focusHintVisible={isWeb && !isInputFocused && !value}
+              focusHintVisible={!toposChatStyle && isWeb && !isCompact && !isInputFocused && !value}
               focusInputKeys={focusInputKeys}
               focusHintLabel={t("composer.input.focusHint", {
                 shortcut: focusInputKeys ? formatShortcut(focusInputKeys[0], getShortcutOs()) : "",
@@ -1838,7 +1916,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             <View style={styles.rightButtonGroup}>
               {beforeVoiceContent}
               <VoiceButtonTooltip
-                visible={mode.showVoice}
+                // 139番アプリ内は、composer側の「139番の音声入力」マイクに一本化する。
+                visible={mode.showVoice && !getDictation139Bridge()}
                 onVoicePress={handleVoicePress}
                 isDictationStartEnabled={isDictationStartEnabled}
                 voiceButtonAccessibilityLabel={voiceButtonAccessibilityLabel}
@@ -1901,18 +1980,25 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
 const styles = StyleSheet.create((theme: Theme) => ({
   container: {
+    flexShrink: 1,
     position: "relative",
   },
   inputWrapper: {
+    flexShrink: 1,
     flexDirection: "column",
     gap: theme.spacing[3],
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.borderAccent,
     borderRadius: theme.borderRadius["2xl"],
-    paddingVertical: {
+    paddingTop: {
       xs: theme.spacing[2],
       md: theme.spacing[4],
+    },
+    // The button row bleeds 6px horizontally, so match its corner inset at the bottom.
+    paddingBottom: {
+      xs: theme.spacing[2],
+      md: theme.spacing[3],
     },
     paddingHorizontal: {
       xs: theme.spacing[3],
@@ -1932,6 +2018,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     borderStyle: "dotted",
   },
   textInputScrollWrapper: {
+    flexShrink: 1,
     position: "relative",
   },
   focusHintText: {
@@ -1943,13 +2030,19 @@ const styles = StyleSheet.create((theme: Theme) => ({
     opacity: 0.5,
   },
   textInput: {
+    // Preserve the controls when an ancestor constrains an overlong draft.
+    flexShrink: 1,
     width: "100%",
     color: theme.colors.foreground,
     fontSize: theme.fontSize.content,
     fontWeight: theme.fontWeight.normal,
-    lineHeight: theme.fontSize.content * 1.4,
+    // No lineHeight on native. React Native applies it as a span over the text, and an
+    // empty trailing line is laid out from the font's own metrics on some devices, so
+    // the input jumps when the first character lands on a new line. The font's natural
+    // line box is the same for every line. Web keeps the CSS value.
     ...(isWeb
       ? ({
+          lineHeight: theme.fontSize.content * 1.4,
           outlineStyle: "none",
           outlineWidth: 0,
           outlineColor: "transparent",
@@ -1959,11 +2052,15 @@ const styles = StyleSheet.create((theme: Theme) => ({
   textInputMonospace: {
     fontFamily: theme.fontFamily.mono,
   },
+  toposTextInputClearOfMinimize: {
+    paddingRight: 34,
+  },
   readOnlyText: {
     minHeight: MIN_INPUT_HEIGHT,
     color: theme.colors.foregroundMuted,
   },
   buttonRow: {
+    flexShrink: 0,
     flexDirection: "row",
     alignItems: "flex-end",
     justifyContent: "space-between",
@@ -2062,6 +2159,12 @@ const ThemedArrowUp = withUnistyles(ArrowUp);
 const ThemedCornerDownLeft = withUnistyles(CornerDownLeft);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 
-const iconForegroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
-const iconForegroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-const iconAccentForegroundMapping = (theme: Theme) => ({ color: theme.colors.accentForeground });
+const iconForegroundMapping = (theme: Theme) => ({
+  color: theme.colors.foreground,
+});
+const iconForegroundMutedMapping = (theme: Theme) => ({
+  color: theme.colors.foregroundMuted,
+});
+const iconAccentForegroundMapping = (theme: Theme) => ({
+  color: theme.colors.accentForeground,
+});

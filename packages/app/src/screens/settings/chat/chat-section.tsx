@@ -1,0 +1,97 @@
+import { useCallback, useMemo } from "react";
+import { View } from "react-native";
+import { useTranslation } from "react-i18next";
+import {
+  SettingsCard,
+  SettingsSection,
+  SettingsSelect,
+  SettingsSwitch,
+} from "@/components/settings";
+import { isNative } from "@/constants/platform";
+import { useAppSettings, type AppSettings } from "@/hooks/use-settings";
+
+const TOOL_CALL_DETAIL_LEVELS: readonly AppSettings["toolCallDetailLevel"][] = [
+  "detailed",
+  "overview",
+];
+
+export function ChatSection() {
+  const { t } = useTranslation();
+  const { settings, updateSettings } = useAppSettings();
+
+  const toolCallDetailOptions = useMemo(
+    () =>
+      TOOL_CALL_DETAIL_LEVELS.map((value) => ({
+        value,
+        label: t(`settings.general.toolCallDetail.options.${value}`),
+      })),
+    [t],
+  );
+
+  const changeToolCallDetailLevel = useCallback(
+    (toolCallDetailLevel: AppSettings["toolCallDetailLevel"]) =>
+      void updateSettings({ toolCallDetailLevel }),
+    [updateSettings],
+  );
+  // Trailing "(n)" on the relay's title ("完了箱C (2)") stays folded; "off" shows every turn whole.
+  const changeRelaySuffixFolding = useCallback(
+    (enabled: boolean) => void updateSettings({ relayFolding: enabled ? "suffix" : "relay" }),
+    [updateSettings],
+  );
+  const changeToposChatStyle = useCallback(
+    (toposChatStyle: boolean) => void updateSettings({ toposChatStyle }),
+    [updateSettings],
+  );
+  const changeComposerOverflowMenu = useCallback(
+    (composerOverflowMenu: boolean) => void updateSettings({ composerOverflowMenu }),
+    [updateSettings],
+  );
+  const changeChatOutline = useCallback(
+    (chatOutlineEnabled: boolean) => void updateSettings({ chatOutlineEnabled }),
+    [updateSettings],
+  );
+
+  return (
+    <View>
+      <SettingsSection title={t("settings.appearance.detailLevel.title")}>
+        <SettingsCard>
+          <SettingsSwitch
+            label={t("settings.general.relayFolding.label")}
+            hint={t("settings.general.relayFolding.description", {
+              mark: settings.relayTitleMark || t("settings.general.relayFolding.noMark"),
+            })}
+            value={settings.relayFolding === "suffix"}
+            onValueChange={changeRelaySuffixFolding}
+          />
+          <SettingsSwitch
+            label={t("settings.general.toposChatStyle.label")}
+            hint={t("settings.general.toposChatStyle.description")}
+            value={settings.toposChatStyle}
+            onValueChange={changeToposChatStyle}
+          />
+          <SettingsSwitch
+            label={t("settings.general.composerOverflowMenu.label")}
+            hint={t("settings.general.composerOverflowMenu.description")}
+            value={settings.composerOverflowMenu}
+            onValueChange={changeComposerOverflowMenu}
+          />
+          <SettingsSelect
+            label={t("settings.general.toolCallDetail.label")}
+            hint={t("settings.general.toolCallDetail.description")}
+            value={settings.toolCallDetailLevel}
+            options={toolCallDetailOptions}
+            onValueChange={changeToolCallDetailLevel}
+          />
+          {isNative ? null : (
+            <SettingsSwitch
+              label={t("settings.appearance.chatOutline.title")}
+              hint={t("settings.appearance.chatOutline.description")}
+              value={settings.chatOutlineEnabled}
+              onValueChange={changeChatOutline}
+            />
+          )}
+        </SettingsCard>
+      </SettingsSection>
+    </View>
+  );
+}

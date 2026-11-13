@@ -3,6 +3,12 @@ import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { QueryClient } from "@tanstack/react-query";
 import type { DesktopSettings } from "@/desktop/settings/desktop-settings";
 import type { AppLanguage } from "@/i18n/locales";
+import type { SidebarNavPreference } from "@/sidebar-nav/model";
+import {
+  DEFAULT_USAGE_PREFERENCES,
+  UsagePreferencesSchema,
+  type UsagePreferences,
+} from "@/usage/preferences";
 import {
   DEFAULT_SIDEBAR_CHECKS_DISPLAY,
   type SidebarChecksDisplay,
@@ -12,15 +18,17 @@ import {
   isChecksHiddenByLegacyRowItem,
   type SidebarRowItems,
 } from "@/components/sidebar/display-preferences/row-items";
-import { isNative } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import {
+  DEFAULT_CONTENT_MAX_WIDTH,
   FONT_SIZE,
   PLUGIN_THEME_PREFERENCE,
   THEME_OPTIONS,
   type ThemePreference,
 } from "@/styles/theme";
 import { z } from "zod";
-import { APP_SETTINGS_KEY, LEGACY_SETTINGS_KEY } from "./keys";
+import type { RelayFolding } from "@/utils/user-message-fold";
+import { APP_SETTINGS_KEY, LEGACY_SETTINGS_KEY, TOPOS_TOOL_OVERVIEW_APPLIED_KEY } from "./keys";
 import { migrateAppSettings } from "./migrations";
 
 export { APP_SETTINGS_KEY } from "./keys";
@@ -44,15 +52,26 @@ export const DEFAULT_THEME_PREFERENCE = "auto" satisfies ThemePreference;
 export const DEFAULT_TERMINAL_SCROLLBACK_LINES = 10_000;
 export const MIN_TERMINAL_SCROLLBACK_LINES = 0;
 export const MAX_TERMINAL_SCROLLBACK_LINES = 1_000_000;
+// Matches the `sm` breakpoint in styles/unistyles.ts (useIsCompactFormFactor's
+// threshold) — mobile Safari/Chrome tabs never exceed this, and there is no
+// window resize event to react to, so a one-time check at module load is fine.
+const MOBILE_WEB_VIEWPORT_BREAKPOINT = 576;
+
+function isCompactWebViewport(): boolean {
+  return (
+    isWeb && typeof window !== "undefined" && window.innerWidth < MOBILE_WEB_VIEWPORT_BREAKPOINT
+  );
+}
+
 export function defaultUiBaseFontSize(native: boolean): number {
-  return native ? 15 : FONT_SIZE.base;
+  return native || isCompactWebViewport() ? 18 : FONT_SIZE.base;
 }
 
 export const DEFAULT_UI_BASE_FONT_SIZE = defaultUiBaseFontSize(isNative);
 export const MIN_UI_BASE_FONT_SIZE = 10;
 export const MAX_UI_BASE_FONT_SIZE = 21;
 export function defaultContentFontSize(native: boolean): number {
-  return native ? 15 : FONT_SIZE.content;
+  return native || isCompactWebViewport() ? 18 : FONT_SIZE.content;
 }
 
 export const DEFAULT_CONTENT_FONT_SIZE = defaultContentFontSize(isNative);
@@ -62,6 +81,9 @@ export const DEFAULT_CODE_FONT_SIZE = 12; // == FONT_SIZE.code
 export const MIN_CODE_FONT_SIZE = 9;
 export const MAX_CODE_FONT_SIZE = 22; // line-height 1.5×22=33 stays safe
 export const MAX_FONT_FAMILY_LENGTH = 200;
+export { DEFAULT_CONTENT_MAX_WIDTH };
+export const MIN_CONTENT_MAX_WIDTH = 600;
+export const MAX_CONTENT_MAX_WIDTH = 4000;
 
 export interface AppSettings {
   theme: ThemePreference;
@@ -75,14 +97,29 @@ export interface AppSettings {
   uiFontFamily: string; // "" = platform default UI stack
   monoFontFamily: string; // "" = platform default mono stack
   uiBaseFontSize: number; // clamped px, platform default 14 or 15
-  contentFontSize: number; // clamped px, default 15
+  contentFontSize: number; // clamped px, platform default 15 or 16
   codeFontSize: number; // clamped px, default 12
+  /** Max width of chat and markdown content in px; null follows the current default. */
+  contentMaxWidth: number | null;
   syntaxTheme: SyntaxThemeId; // default "one"
   workspaceTitleSource: WorkspaceTitleSource;
   sidebarWorkspaceTrailing: SidebarWorkspaceTrailing;
   sidebarRowItems: SidebarRowItems;
   sidebarChecksDisplay: SidebarChecksDisplay;
-  autoExpandReasoning: boolean;
+  /** Top-level sidebar rows in display order; empty means the default order, all visible. */
+  sidebarNavItems: SidebarNavPreference[];
+  /** Sidebar footer items in display order; empty means the default order, all visible. */
+  sidebarFooterItems: SidebarNavPreference[];
+  /** How usage reads and which windows the sidebar summary shows. */
+  usage: UsagePreferences;
+  /** Fold long incoming turns to one line in relay threads (完了箱C and the like). */
+  relayFolding: RelayFolding;
+  /** Thread-title substring that marks a relay thread; empty turns the fold off. */
+  relayTitleMark: string;
+  /** Topos-style chat: long-press user bubbles for time + copy, collapsible composer. */
+  toposChatStyle: boolean;
+  /** Phone width + Topos chat style: fold secondary composer buttons into a "..." menu. */
+  composerOverflowMenu: boolean;
   toolCallDetailLevel: ToolCallDetailLevel;
   chatOutlineEnabled: boolean;
   vimKeybindings: boolean;
@@ -90,6 +127,10 @@ export interface AppSettings {
   openInSidePane: OpenInSidePanePreferences;
   pullRequestOpenLocation: PullRequestOpenLocation;
 }
+
+export type AppSettingsUpdate =
+  | Partial<AppSettings>
+  | ((current: AppSettings) => Partial<AppSettings>);
 
 export interface OpenInSidePanePreferences {
   explorerFiles: boolean;
@@ -112,6 +153,9 @@ export interface Settings extends AppSettings {
   releaseChannel: ReleaseChannel;
 }
 
+/** The relay thread whose long incoming turns fold to one line by default. */
+export const DEFAULT_RELAY_TITLE_MARK = "完了箱C";
+
 export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   theme: DEFAULT_THEME_PREFERENCE,
   pluginThemeId: null,
@@ -125,13 +169,20 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   uiBaseFontSize: DEFAULT_UI_BASE_FONT_SIZE,
   contentFontSize: DEFAULT_CONTENT_FONT_SIZE,
   codeFontSize: DEFAULT_CODE_FONT_SIZE,
+  contentMaxWidth: null,
   syntaxTheme: "one",
   workspaceTitleSource: "title",
-  sidebarWorkspaceTrailing: "diff",
+  sidebarWorkspaceTrailing: "timestamp",
   sidebarRowItems: DEFAULT_SIDEBAR_ROW_ITEMS,
   sidebarChecksDisplay: DEFAULT_SIDEBAR_CHECKS_DISPLAY,
-  autoExpandReasoning: false,
-  toolCallDetailLevel: "detailed",
+  sidebarNavItems: [],
+  sidebarFooterItems: [],
+  usage: DEFAULT_USAGE_PREFERENCES,
+  relayFolding: "relay",
+  relayTitleMark: DEFAULT_RELAY_TITLE_MARK,
+  toposChatStyle: true,
+  composerOverflowMenu: true,
+  toolCallDetailLevel: "overview",
   chatOutlineEnabled: true,
   vimKeybindings: false,
   openInSidePane: DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES,
@@ -210,20 +261,30 @@ const StoredAppSettingsSchema = z
     codeFontSize: clampedNumber(MIN_CODE_FONT_SIZE, MAX_CODE_FONT_SIZE).catch(
       DEFAULT_CODE_FONT_SIZE,
     ),
+    contentMaxWidth: z
+      .null()
+      .or(clampedNumber(MIN_CONTENT_MAX_WIDTH, MAX_CONTENT_MAX_WIDTH))
+      .catch(null),
     syntaxTheme: z.string().refine(isSyntaxThemeId).catch("one"),
     workspaceTitleSource: z.enum(["title", "branch"]).catch("title"),
-    sidebarWorkspaceTrailing: z.enum(["diff", "timestamp", "none"]).catch("diff"),
+    sidebarWorkspaceTrailing: z.enum(["diff", "timestamp", "none"]).catch("timestamp"),
     sidebarRowItems: SidebarRowItemsSchema,
     sidebarChecksDisplay: z
       .enum(["iconAndText", "icon", "none"])
       .optional()
       .catch(DEFAULT_SIDEBAR_CHECKS_DISPLAY),
-    autoExpandReasoning: z.boolean().catch(false),
+    sidebarNavItems: z.array(z.object({ key: z.string(), visible: z.boolean() })).catch([]),
+    sidebarFooterItems: z.array(z.object({ key: z.string(), visible: z.boolean() })).catch([]),
+    usage: UsagePreferencesSchema,
+    relayFolding: z.enum(["off", "relay", "suffix"]).catch("relay"),
+    relayTitleMark: z.string().trim().max(40).catch(DEFAULT_RELAY_TITLE_MARK),
+    toposChatStyle: z.boolean().catch(true),
+    composerOverflowMenu: z.boolean().catch(true),
     toolCallDetailLevel: z
       .enum(["overview", "detailed"])
       .or(z.literal("concise").transform(() => "overview" as const))
       .optional()
-      .catch("detailed"),
+      .catch("overview"),
     // COMPAT(compactToolCalls): migrated in v0.1.105, remove after 2027-01-12.
     compactToolCalls: z.boolean().optional().catch(undefined),
     chatOutlineEnabled: z.boolean().catch(true),
@@ -272,8 +333,7 @@ const StoredAppSettingsSchema = z
       (isChecksHiddenByLegacyRowItem(stored.sidebarRowItems)
         ? "none"
         : DEFAULT_SIDEBAR_CHECKS_DISPLAY);
-    const toolCallDetailLevel =
-      stored.toolCallDetailLevel ?? (stored.compactToolCalls ? "overview" : "detailed");
+    const toolCallDetailLevel = stored.toolCallDetailLevel ?? "overview";
     return {
       ...stored,
       openInSidePane,
@@ -319,31 +379,81 @@ export interface SettingsDeps {
 
 export async function saveAppSettings(input: {
   queryClient: QueryClient;
-  updates: Partial<AppSettings>;
+  updates: AppSettingsUpdate;
   deps: SettingsDeps;
 }): Promise<void> {
   const storedCurrent =
     input.queryClient.getQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY) ??
     (await loadAppSettingsFromStorage(input.deps));
   const current = normalizeAppSettings(storedCurrent);
-  const next = { ...current, ...input.updates };
+  const updates = typeof input.updates === "function" ? input.updates(current) : input.updates;
+  const next = { ...current, ...updates };
+  // The cache is set before any await so concurrent functional updates still stack.
   input.queryClient.setQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY, next);
-  await writeAppSettings(
-    input.deps.storage,
+  const stored =
     (await readSettingsObject(input.deps.storage, APP_SETTINGS_KEY)) ??
-      StoredAppSettingsSchema.parse({}),
-    next,
-  );
+    StoredAppSettingsSchema.parse({});
+  const usage = keepUntouchedUsageFields(stored.usage, current.usage, next.usage);
+  const written = { ...next, usage };
+  if (JSON.stringify(usage) !== JSON.stringify(next.usage)) {
+    input.queryClient.setQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY, (cached) =>
+      cached ? { ...cached, usage } : written,
+    );
+  }
+  await writeAppSettings(input.deps.storage, stored, written);
+}
+
+/**
+ * A tab that never touched a usage field must not write its old copy over a newer one: the usage
+ * display saves last-good numbers on every poll, and a tab left open from before the user pinned
+ * Claude only would otherwise put `pins: null` (every provider) back. Fields this save changed win;
+ * the rest follow what is stored.
+ */
+function keepUntouchedUsageFields(
+  stored: AppSettings["usage"],
+  before: AppSettings["usage"],
+  after: AppSettings["usage"],
+): AppSettings["usage"] {
+  const changed = (a: unknown, b: unknown) => JSON.stringify(a) !== JSON.stringify(b);
+  const order = changed(before.order, after.order) ? after.order : stored.order;
+  return {
+    ...after,
+    pins: changed(before.pins, after.pins) ? after.pins : stored.pins,
+    displayAs: changed(before.displayAs, after.displayAs) ? after.displayAs : stored.displayAs,
+    serverId: changed(before.serverId, after.serverId) ? after.serverId : stored.serverId,
+    ...(order ? { order } : {}),
+  };
 }
 
 export async function loadAppSettingsFromStorage(deps: SettingsDeps): Promise<AppSettings> {
   try {
     const read = await readAppSettings(deps);
+    // Topos: 既定をoverviewへ変えたので、保存済みの"detailed"(compactToolCalls:false の旧端末も含む)を
+    // 端末ごとに一度だけ上書きする。印は別キー(設定本体に足すと設定同士の全体比較が崩れる)で、
+    // 本体を書いた後に立てる(途中で失敗しても次回やり直せる)。移行の失敗は読み込みを止めない。
+    // 既知の制限: デプロイ前から開いている古いタブが後から"detailed"を書き戻すことは防げない。
+    let overviewApplied = true;
+    try {
+      overviewApplied = (await deps.storage.getItem(TOPOS_TOOL_OVERVIEW_APPLIED_KEY)) !== null;
+    } catch (error) {
+      console.warn("[AppSettings] Failed to read the tool overview migration marker:", error);
+    }
+    if (!overviewApplied && read.settings.toolCallDetailLevel === "detailed") {
+      read.settings = { ...read.settings, toolCallDetailLevel: "overview" };
+      read.needsWrite = true;
+    }
     if (read.needsWrite) {
       await writeAppSettings(deps.storage, read.stored, read.settings);
     }
+    if (!overviewApplied) {
+      try {
+        await deps.storage.setItem(TOPOS_TOOL_OVERVIEW_APPLIED_KEY, "1");
+      } catch (error) {
+        console.warn("[AppSettings] Failed to write the tool overview migration marker:", error);
+      }
+    }
     const { needsWrite: _needsWrite, ...stored } = read.stored;
-    return await migrateAppSettings(read.settings, deps.storage, stored);
+    return await migrateAppSettings(read.settings, deps.storage, stored, { native: isNative });
   } catch (error) {
     console.error("[AppSettings] Failed to load settings:", error);
     throw error;
@@ -445,6 +555,14 @@ export function parseTerminalScrollbackLines(value: unknown): number | null {
     MAX_TERMINAL_SCROLLBACK_LINES,
     Math.max(MIN_TERMINAL_SCROLLBACK_LINES, Math.floor(numericValue)),
   );
+}
+
+export function parseContentMaxWidth(value: unknown): number | null {
+  return parseClampedFontSize(value, { min: MIN_CONTENT_MAX_WIDTH, max: MAX_CONTENT_MAX_WIDTH });
+}
+
+export function resolveContentMaxWidth(settings: Pick<AppSettings, "contentMaxWidth">): number {
+  return settings.contentMaxWidth ?? DEFAULT_CONTENT_MAX_WIDTH;
 }
 
 export function parseClampedFontSize(
