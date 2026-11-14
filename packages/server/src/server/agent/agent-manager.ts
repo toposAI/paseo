@@ -3239,14 +3239,14 @@ export class AgentManager {
 
   async cancelAgentRun(
     agentId: string,
-    requestedBy: TurnCancelRequestedBy = "stop",
+    requestedBy: TurnCancelRequestedBy,
   ): Promise<AgentRunCancellationResult> {
     return this.runForegroundMutation(agentId, () => this.cancelAgentRunNow(agentId, requestedBy));
   }
 
   private async cancelAgentRunNow(
     agentId: string,
-    requestedBy: TurnCancelRequestedBy = "stop",
+    requestedBy: TurnCancelRequestedBy,
   ): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
     // The periodic health check pairs this with the turn_canceled it causes, and only treats a

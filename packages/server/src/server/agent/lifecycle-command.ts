@@ -7,6 +7,7 @@ import {
 } from "./agent-manager.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type { AgentProviderNotice } from "./agent-sdk-types.js";
+import type { TurnCancelRequestedBy } from "./turn-audit.js";
 import { withRenameTitleSource } from "./create-agent-title.js";
 
 export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal">;
@@ -14,7 +15,10 @@ export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycl
 export interface LifecycleAgentManager {
   getAgent(agentId: string): LifecycleAgentSnapshot | null;
   hasInFlightRun(agentId: string): boolean;
-  cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult>;
+  cancelAgentRun(
+    agentId: string,
+    requestedBy: TurnCancelRequestedBy,
+  ): Promise<AgentRunCancellationResult>;
   clearAgentAttention(agentId: string): Promise<void>;
   archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
   archiveSnapshot(agentId: string, archivedAt: string): Promise<StoredAgentRecord>;
@@ -81,7 +85,7 @@ async function requestAgentRunCancellation(
     "cancelAgentRunCommand: interrupting",
   );
   const startedAt = Date.now();
-  const cancellation = await agentManager.cancelAgentRun(agentId);
+  const cancellation = await agentManager.cancelAgentRun(agentId, "stop");
   logger.debug(
     { agentId, cancellation: cancellation.status, durationMs: Date.now() - startedAt },
     "cancelAgentRunCommand: cancelAgentRun completed",
@@ -179,11 +183,18 @@ export async function updateAgentCommand(
     };
   }
 
+  // 人が付けた題名は自動要約で上書きしない(作成時の題名=initial とは区別する)。
+  // 題名を変えないラベルだけの更新(`--label`。印付けスクリプト等)では出どころを変えない。
+  let labelPatch: { labels?: typeof labels } = {};
+  if (title) {
+    labelPatch = { labels: withRenameTitleSource(labels) };
+  } else if (labels) {
+    labelPatch = { labels };
+  }
+
   await dependencies.agentManager.updateAgentMetadata(input.agentId, {
     ...(title ? { title } : {}),
-    // 人が付けた題名は自動要約で上書きしない(作成時の題名=initial とは区別する)。
-    // 題名を変えないラベルだけの更新(`--label`。印付けスクリプト等)では出どころを変えない。
-    ...(title ? { labels: withRenameTitleSource(labels) } : labels ? { labels } : {}),
+    ...labelPatch,
   });
 
   return {
