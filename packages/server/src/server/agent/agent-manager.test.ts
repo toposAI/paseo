@@ -2758,7 +2758,7 @@ test("cancelAgentRun preserves running state when the provider interrupt hangs",
     });
     await running;
 
-    await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+    await expect(fixture.manager.cancelAgentRun(fixture.agentId, "stop")).resolves.toEqual({
       status: "refused",
     });
     expect(fixture.session.interruptCalled).toBe(true);
@@ -2781,7 +2781,7 @@ test("cancelAgentRun preserves the active turn when the provider rejects the int
   try {
     await fixture.startForegroundRun();
 
-    await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+    await expect(fixture.manager.cancelAgentRun(fixture.agentId, "stop")).resolves.toEqual({
       status: "refused",
     });
     expect(fixture.manager.getAgent(fixture.agentId)).toMatchObject({
@@ -2820,7 +2820,7 @@ test("cancelAgentRun succeeds when the foreground turn finishes before the provi
   try {
     await fixture.startForegroundRun();
 
-    await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+    await expect(fixture.manager.cancelAgentRun(fixture.agentId, "stop")).resolves.toEqual({
       status: "settled",
     });
     expect(fixture.manager.getAgent(fixture.agentId)).toMatchObject({
@@ -2850,7 +2850,7 @@ test("cancelAgentRun succeeds when the provider queues completion before rejecti
   try {
     await fixture.startForegroundRun();
 
-    await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+    await expect(fixture.manager.cancelAgentRun(fixture.agentId, "stop")).resolves.toEqual({
       status: "settled",
     });
     expect(fixture.manager.getAgent(fixture.agentId)).toMatchObject({
@@ -7332,7 +7332,7 @@ test("cancelAgentRun waits for an acknowledged autonomous interrupt to settle", 
   expect(beforeCancel?.activeForegroundTurnId).toBeNull();
 
   let cancelSettled = false;
-  const cancelPromise = manager.cancelAgentRun(snapshot.id).finally(() => {
+  const cancelPromise = manager.cancelAgentRun(snapshot.id, "stop").finally(() => {
     cancelSettled = true;
   });
   await capturedSession.interruptCalled.promise;
@@ -8592,7 +8592,7 @@ test("acknowledged cancellation settles a pending run before it has a turn id", 
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
     expect(manager.hasInFlightRun(agent.id)).toBe(true);
 
-    await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "settled" });
+    await expect(manager.cancelAgentRun(agent.id, "stop")).resolves.toEqual({ status: "settled" });
     expect(manager.hasInFlightRun(agent.id)).toBe(false);
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
 

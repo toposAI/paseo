@@ -1591,7 +1591,7 @@ export class HubRelationshipHarness {
           },
           input,
         ),
-      interruptAgent: (agentId) => manager.cancelAgentRun(agentId),
+      interruptAgent: (agentId) => manager.cancelAgentRun(agentId, "stop"),
       archiveWorkspace: async () => undefined,
     });
   }

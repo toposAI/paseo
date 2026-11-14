@@ -43,6 +43,11 @@ export interface StartAgentRunOptions {
    * interrupting or steering. Out-of-band commands still run immediately.
    */
   queueIfBusy?: { sourceAgentId?: string };
+  /**
+   * A message send: a steer the provider cannot take must wait for the turn boundary instead
+   * of replacing the running turn. Rewind and permission follow-ups keep the replace fallback.
+   */
+  queueInsteadOfReplacing?: boolean;
 }
 
 export type PromptDispatchDisposition = "out_of_band" | "steered" | "turn_started" | "queued";
@@ -66,12 +71,14 @@ async function steerOrReplaceActiveRun(
   const steerOptions = options.clearPendingPermissions
     ? { ...options.runOptions, clearPendingPermissions: true }
     : options.runOptions;
-  const result = await agentManager.steerOrReplaceActiveTurn(agentId, prompt, steerOptions);
+  // A message must never cut the running turn. If the provider cannot take it as a steer,
+  // report nothing here and let the caller queue it for the turn boundary.
+  const result = await agentManager.steerOrReplaceActiveTurn(agentId, prompt, {
+    ...steerOptions,
+    replaceOnUnavailable: false,
+  });
   if (result.status === "steered") {
     return { disposition: "steered" };
-  }
-  if (result.status === "replaced") {
-    return { disposition: "turn_started", iterator: result.iterator };
   }
   return null;
 }
@@ -86,9 +93,13 @@ async function startOrReplaceRun(
   iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>;
   replaced: boolean;
 }> {
-  const replaced = Boolean(options?.replaceRunning && agentManager.hasBlockingRun(agentId));
+  // A message never replaces the running turn: if a turn started between the busy check and here,
+  // replacing it would interrupt exactly what the sender asked to leave alone.
+  const replaceRunning = options?.queueInsteadOfReplacing ? false : options?.replaceRunning;
+  const replaced = Boolean(replaceRunning && agentManager.hasBlockingRun(agentId));
   if (replaced) {
-    // Interrupt-style send on a busy agent: kills background subagents (see steerOrReplaceActiveTurn).
+    // Interrupt-style send on a busy agent: interrupts the provider query (see
+    // steerOrReplaceActiveTurn for what survives).
     logger.info(
       { agentId, activeTurnBehavior: options?.activeTurnBehavior ?? "interrupt" },
       "agent.dispatch.interrupt_replacing_run",
@@ -202,6 +213,16 @@ async function startAgentRunInner(
   if (steered?.disposition === "steered") {
     options?.onDispatch?.("steered");
     return steered;
+  }
+  if (
+    options?.queueInsteadOfReplacing &&
+    options.activeTurnBehavior === "steer" &&
+    agentManager.hasBlockingRun(agentId)
+  ) {
+    // Steer was requested but the provider could not take it. Waiting for the turn boundary
+    // keeps the running turn, its pending tool calls and its background work intact.
+    logger.info({ agentId }, "agent.dispatch.steer_unavailable_queueing_message");
+    return enqueueAgentMessage(agentManager, agentId, prompt, logger, options);
   }
   const { iterator, replaced } = steered
     ? { iterator: steered.iterator, replaced: true }
@@ -432,13 +453,17 @@ export async function sendPromptToAgent(
     ? { ...params.runOptions, clientMessageId: delivery.messageId }
     : params.runOptions;
 
+  // Sending a message never replaces (interrupts) a running turn. "steer" asks the provider
+  // to deliver it into the running turn; everything else waits for the turn boundary.
+  // Only an explicit Stop (cancel_agent_request) interrupts a turn.
+  const queueIfBusy = Boolean(params.queueIfBusy) || params.activeTurnBehavior !== "steer";
   return await startAgentRun(params.agentManager, params.agentId, delivery.prompt, params.logger, {
-    // Agent-origin messages never replace a running turn; they wait in the queue instead.
-    replaceRunning: !params.queueIfBusy,
+    replaceRunning: !queueIfBusy,
     onDispatch: params.onDispatch,
     activeTurnBehavior: params.activeTurnBehavior,
+    queueInsteadOfReplacing: true,
     clearPendingPermissions: params.clearPendingPermissions,
-    queueIfBusy: params.queueIfBusy
+    queueIfBusy: queueIfBusy
       ? {
           sourceAgentId:
             params.source?.kind === "agent-message" ? params.source.agentId : undefined,

@@ -156,7 +156,11 @@ class HeldTurnAgentSession implements AgentSession {
     return [];
   }
 
-  async respondToPermission(): Promise<void> {}
+  permissionResponses = 0;
+
+  async respondToPermission(): Promise<void> {
+    this.permissionResponses += 1;
+  }
 
   describePersistence() {
     return { provider: this.provider, sessionId: this.id };
@@ -179,7 +183,11 @@ class HeldTurnAgentSession implements AgentSession {
     });
   }
 
-  async close(): Promise<void> {}
+  closeCalls = 0;
+
+  async close(): Promise<void> {
+    this.closeCalls += 1;
+  }
 }
 
 class HeldTurnAgentClient implements AgentClient {
@@ -286,18 +294,55 @@ test("several queued messages arrive in order, one per turn", async () => {
   expect(session.interruptCalls).toBe(0);
 });
 
-test("app (user) message still interrupts the running turn", async () => {
+test("app (user) message sent mid-turn waits for the turn boundary without interrupting", async () => {
   const { browser, agent, session } = await setup();
-  await browser.sendMessage(agent.id, "user says stop and do this");
+  await browser.sendMessage(agent.id, "user says do this next");
+  await settle();
+  expect(session.interruptCalls).toBe(0);
+  expect(session.prompts).toHaveLength(1);
+  session.finishTurn("done");
   await waitFor(() => session.prompts.length === 2);
-  expect(session.interruptCalls).toBeGreaterThan(0);
+  expect(session.prompts[1]).toContain("user says do this next");
+  expect(session.interruptCalls).toBe(0);
 });
 
-test("CLI message with explicit interrupt still interrupts", async () => {
+test("CLI message with explicit interrupt still waits for the turn boundary (only Stop interrupts)", async () => {
   const { cli, agent, session } = await setup();
   await cli.sendMessage(agent.id, "urgent", { activeTurnBehavior: "interrupt" });
+  await settle();
+  expect(session.interruptCalls).toBe(0);
+  expect(session.prompts).toHaveLength(1);
+  session.finishTurn("done");
   await waitFor(() => session.prompts.length === 2);
-  expect(session.interruptCalls).toBeGreaterThan(0);
+  expect(session.prompts[1]).toContain("urgent");
+});
+
+test("a steer the provider cannot accept waits for the turn boundary instead of replacing the turn", async () => {
+  const { browser, agent, session } = await setup();
+  await browser.sendMessage(agent.id, "steer me", { activeTurnBehavior: "steer" });
+  await settle();
+  expect(session.interruptCalls).toBe(0);
+  expect(session.prompts).toHaveLength(1);
+  session.finishTurn("done");
+  await waitFor(() => session.prompts.length === 2);
+  expect(session.prompts[1]).toContain("steer me");
+  expect(session.interruptCalls).toBe(0);
+});
+
+test("a mid-turn message leaves the running turn, its pending tools and its background work alone", async () => {
+  const { browser, agent, session } = await setup();
+  await browser.sendMessage(agent.id, "a second thought");
+  await settle();
+  // Interrupting a turn is what denies pending permission requests and, when it becomes a
+  // session reload/close, what kills the turn's background subagents. A message must do none.
+  expect(session.interruptCalls).toBe(0);
+  expect(session.permissionResponses).toBe(0);
+  expect(session.closeCalls).toBe(0);
+  session.finishTurn("first task done");
+  await waitFor(() => session.prompts.length === 2);
+  expect(session.prompts[0]).toContain("first task");
+  expect(session.prompts[1]).toContain("a second thought");
+  expect(session.closeCalls).toBe(0);
 });
 
 test("explicit cancel (Stop) still interrupts", async () => {
