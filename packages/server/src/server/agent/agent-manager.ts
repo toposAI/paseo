@@ -1,4 +1,5 @@
 import { projectTimelineRows } from "./timeline-projection.js";
+import { appendTurnAudit } from "./turn-audit.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
@@ -2944,20 +2945,27 @@ export class AgentManager {
       return { status: "inactive" };
     }
 
+    const steerDetails = {
+      agentId,
+      provider: agent.provider,
+      expectedTurnId,
+      steerAvailable: Boolean(agent.session.steerActiveTurn),
+      steerResult: result.status,
+    };
+    await this.beforeSteerUnavailableFallback?.({ agentId, expectedTurnId });
+    // An unavailable answer is only safe to act on while this admission still owns the turn.
+    this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
+
+    // Callers that must never cut a running turn (message sends) ask for this: report the
+    // steer as unavailable and let them queue the message for the turn boundary instead.
+    if (options?.replaceOnUnavailable === false) {
+      this.logger.info(steerDetails, "agent.dispatch.steer_unavailable_queueing");
+      return { status: "inactive" };
+    }
+
     // Replacement interrupts the provider query, which also kills background subagents.
     // Logged at info so an unexpected bg death can be traced to this fallback.
-    this.logger.info(
-      {
-        agentId,
-        provider: agent.provider,
-        expectedTurnId,
-        steerAvailable: Boolean(agent.session.steerActiveTurn),
-        steerResult: result.status,
-      },
-      "agent.dispatch.steer_unavailable_replacing_turn",
-    );
-    await this.beforeSteerUnavailableFallback?.({ agentId, expectedTurnId });
-    this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
+    this.logger.info(steerDetails, "agent.dispatch.steer_unavailable_replacing_turn");
     return {
       status: "replaced",
       iterator: await this.replaceAdmittedForegroundTurn(
@@ -2967,6 +2975,25 @@ export class AgentManager {
         stripSteerOptions(options),
       ),
     };
+  }
+
+  /** One line per turn event, so an interrupt without a Stop request can be counted later. */
+  private auditTurnEvent(agent: ActiveManagedAgent, event: AgentStreamEvent): void {
+    if (
+      event.type !== "turn_started" &&
+      event.type !== "turn_completed" &&
+      event.type !== "turn_failed" &&
+      event.type !== "turn_canceled"
+    ) {
+      return;
+    }
+    appendTurnAudit({
+      kind: event.type,
+      agentId: agent.id,
+      provider: agent.provider,
+      detail: event.type === "turn_canceled" ? event.reason : undefined,
+      turnId: getAgentStreamEventTurnId(event),
+    });
   }
 
   private assertSteerAdmissionOwnsTurn(agent: ActiveManagedAgent, expectedTurnId: string): void {
@@ -3215,6 +3242,8 @@ export class AgentManager {
 
   private async cancelAgentRunNow(agentId: string): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
+    // The hourly health check pairs this with the turn_canceled it causes.
+    appendTurnAudit({ kind: "cancel_request", agentId, provider: agent.provider });
     const run =
       this.runs.getRun(agentId) ??
       (agent.lifecycle === "running" ? this.runs.trackAutonomousRun(agentId, null) : null);
@@ -4555,6 +4584,7 @@ export class AgentManager {
       case "timeline":
         return this.onStreamTimelineEvent({ agent, event, options, flags });
       case "turn_completed":
+        this.auditTurnEvent(agent, event);
         this.onStreamTurnCompleted({
           agent,
           event,
@@ -4564,6 +4594,7 @@ export class AgentManager {
         });
         return undefined;
       case "turn_failed":
+        this.auditTurnEvent(agent, event);
         return this.onStreamTurnFailed({
           agent,
           event,
@@ -4573,6 +4604,7 @@ export class AgentManager {
           options,
         });
       case "turn_canceled":
+        this.auditTurnEvent(agent, event);
         this.onStreamTurnCanceled({
           agent,
           event,
@@ -4583,6 +4615,7 @@ export class AgentManager {
         });
         return undefined;
       case "turn_started":
+        this.auditTurnEvent(agent, event);
         this.onStreamTurnStarted({ agent, eventTurnId, isForegroundEvent, flags });
         return undefined;
       case "permission_requested":

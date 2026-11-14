@@ -207,6 +207,12 @@ export interface AgentRunOptions {
 export interface AgentSteerOptions extends AgentRunOptions {
   /** Deny permissions that block this steer. An accepted steer must honor this contract. */
   clearPendingPermissions?: boolean;
+  /**
+   * Default true. When false, a steer that cannot be admitted is reported as unavailable
+   * instead of replacing (interrupting) the running turn, so the caller can queue the
+   * message for the turn boundary.
+   */
+  replaceOnUnavailable?: boolean;
 }
 
 export type SteerResult = { status: "accepted" } | { status: "unavailable" };

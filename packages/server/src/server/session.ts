@@ -1,4 +1,5 @@
 import { AgentDirectory } from "./agent/directory.js";
+import { appendTurnAudit } from "./agent/turn-audit.js";
 import { searchTimeline } from "./agent/chat-search/index.js";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { BrowserAutomationHostCapabilitySchema } from "@getpaseo/protocol/browser-automation/capabilities";
@@ -8298,10 +8299,6 @@ export class Session {
       const agentId = resolved.agentId;
 
       const prompt = buildAgentPrompt(msg.text, msg.images, msg.attachments);
-      // CLI/MCP sends are automation (agents, launchd jobs, scripts) unless the CLI says a human
-      // typed it: the CLI then sends an explicit "interrupt", which skips the queue.
-      const isAgentOriginMessage =
-        Boolean(msg.sourceAgentId) || this.clientType === "cli" || this.clientType === "mcp";
       // Hidden deliveries are automation-only: a local CLI client may ask for them, nothing else
       // may. Anything else that sends the flag is treated as an ordinary message (never silently
       // dropped), so a chat surface cannot make text vanish from the window a person is reading.
@@ -8331,14 +8328,15 @@ export class Session {
             ? { kind: "agent-message", agentId: msg.sourceAgentId }
             : undefined,
           messageId: msg.messageId,
-          activeTurnBehavior: msg.activeTurnBehavior ?? "interrupt",
-          // Agent-to-agent (CLI/MCP clients, or any message naming a source agent) that did not
-          // ask for interrupt/steer waits for the turn boundary. App input keeps interrupting.
-          queueIfBusy: !msg.activeTurnBehavior && isAgentOriginMessage,
+          activeTurnBehavior: msg.activeTurnBehavior,
+          // A message never cuts the running turn; only an explicit Stop does. "steer" asks the
+          // provider to deliver into the running turn, anything else waits for the boundary.
+          queueIfBusy: msg.activeTurnBehavior !== "steer",
           systemNotify,
           clearPendingPermissions: true,
           logger: this.sessionLogger,
         });
+        appendTurnAudit({ kind: "send", agentId, detail: result.disposition });
         if (result.disposition === "turn_started") {
           await waitForAgentRunStartWithTimeout(
             this.agentManager,
@@ -8354,7 +8352,7 @@ export class Session {
           request: {
             prompt,
             sourceAgentId: msg.sourceAgentId,
-            activeTurnBehavior: msg.activeTurnBehavior ?? "interrupt",
+            activeTurnBehavior: msg.activeTurnBehavior,
           },
           prepare: async () => {
             if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);

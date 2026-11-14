@@ -58,6 +58,8 @@ interface FinishNotificationScenarioOptions {
   childParentAgentId?: string | null;
   requireParentOwnership?: boolean;
   parentPromptError?: Error;
+  /** The caller's provider rejects the new run synchronously (not a mid-turn replacement). */
+  parentStreamError?: Error;
   logger?: Logger;
 }
 
@@ -124,6 +126,9 @@ function createFinishNotificationScenario(
     parentPrompted = true;
     parentPrompts.push(prompt);
     resolveParentPrompt?.(prompt);
+    if (options?.parentStreamError) {
+      throw options.parentStreamError;
+    }
     return (async function* noop() {})();
   });
   Reflect.set(agentManager, "replaceAgentRun", async (_agentId: string, prompt: string) => {
@@ -453,7 +458,7 @@ test("follow-up finish notifications do not require a parent relationship", asyn
 test("finish notifications log a rejected parent prompt without an unhandled rejection", async () => {
   const captured = createCapturedLogger();
   const scenario = createFinishNotificationScenario({
-    parentPromptError: new Error("parent provider rejected replacement"),
+    parentStreamError: new Error("parent provider rejected replacement"),
     logger: captured.logger,
   });
 
@@ -470,6 +475,24 @@ test("finish notifications log a rejected parent prompt without an unhandled rej
       err: expect.objectContaining({ message: "parent provider rejected replacement" }),
     }),
   ]);
+});
+
+it("waits for the caller's turn boundary instead of replacing it when a steer is unavailable", async () => {
+  const captured = createCapturedLogger();
+  const scenario = createFinishNotificationScenario({
+    parentPromptError: new Error("the caller is mid-turn"),
+    logger: captured.logger,
+  });
+
+  scenario.startWatchingChild();
+  scenario.finishChild();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  // A system notification is a message: it must never cut the caller's running turn.
+  expect(scenario.steerAttemptCount()).toBe(1);
+  expect(scenario.wasParentPrompted()).toBe(false);
+  expect(scenario.parentPrompts()).toEqual([]);
+  expect(captured.records).toEqual([]);
 });
 
 it("does not notify archived callers", async () => {
