@@ -1,5 +1,5 @@
 import { projectTimelineRows } from "./timeline-projection.js";
-import { appendTurnAudit } from "./turn-audit.js";
+import { appendTurnAudit, type TurnCancelRequestedBy } from "./turn-audit.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
@@ -2963,8 +2963,9 @@ export class AgentManager {
       return { status: "inactive" };
     }
 
-    // Replacement interrupts the provider query, which also kills background subagents.
-    // Logged at info so an unexpected bg death can be traced to this fallback.
+    // Replacement interrupts the provider query. Claude sessions set perTaskStopAffordance, so
+    // that leaves their background subagents running (claude/agent.redesign.test.ts); any other
+    // collateral is logged at info so an unexpected bg death can be traced to this fallback.
     this.logger.info(steerDetails, "agent.dispatch.steer_unavailable_replacing_turn");
     return {
       status: "replaced",
@@ -3236,14 +3237,26 @@ export class AgentManager {
     }
   }
 
-  async cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult> {
-    return this.runForegroundMutation(agentId, () => this.cancelAgentRunNow(agentId));
+  async cancelAgentRun(
+    agentId: string,
+    requestedBy: TurnCancelRequestedBy = "stop",
+  ): Promise<AgentRunCancellationResult> {
+    return this.runForegroundMutation(agentId, () => this.cancelAgentRunNow(agentId, requestedBy));
   }
 
-  private async cancelAgentRunNow(agentId: string): Promise<AgentRunCancellationResult> {
+  private async cancelAgentRunNow(
+    agentId: string,
+    requestedBy: TurnCancelRequestedBy = "stop",
+  ): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
-    // The hourly health check pairs this with the turn_canceled it causes.
-    appendTurnAudit({ kind: "cancel_request", agentId, provider: agent.provider });
+    // The periodic health check pairs this with the turn_canceled it causes, and only treats a
+    // turn_canceled without a "stop" request as an interrupt nobody asked for.
+    appendTurnAudit({
+      kind: "cancel_request",
+      agentId,
+      provider: agent.provider,
+      detail: requestedBy,
+    });
     const run =
       this.runs.getRun(agentId) ??
       (agent.lifecycle === "running" ? this.runs.trackAutonomousRun(agentId, null) : null);
@@ -3311,7 +3324,7 @@ export class AgentManager {
     agentId: string,
     action: "reload" | "replace" | "rewind",
   ): Promise<void> {
-    const result = await this.cancelAgentRun(agentId);
+    const result = await this.cancelAgentRun(agentId, action);
     if (result.status === "refused") {
       throw new AgentRunCancellationError(agentId, action);
     }

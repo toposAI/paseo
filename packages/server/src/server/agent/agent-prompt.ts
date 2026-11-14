@@ -93,9 +93,13 @@ async function startOrReplaceRun(
   iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>;
   replaced: boolean;
 }> {
-  const replaced = Boolean(options?.replaceRunning && agentManager.hasBlockingRun(agentId));
+  // A message never replaces the running turn: if a turn started between the busy check and here,
+  // replacing it would interrupt exactly what the sender asked to leave alone.
+  const replaceRunning = options?.queueInsteadOfReplacing ? false : options?.replaceRunning;
+  const replaced = Boolean(replaceRunning && agentManager.hasBlockingRun(agentId));
   if (replaced) {
-    // Interrupt-style send on a busy agent: kills background subagents (see steerOrReplaceActiveTurn).
+    // Interrupt-style send on a busy agent: interrupts the provider query (see
+    // steerOrReplaceActiveTurn for what survives).
     logger.info(
       { agentId, activeTurnBehavior: options?.activeTurnBehavior ?? "interrupt" },
       "agent.dispatch.interrupt_replacing_run",

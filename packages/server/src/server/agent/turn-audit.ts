@@ -2,15 +2,18 @@ import { appendFileSync, renameSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+/** Who asked for the running turn to be cancelled. Only "stop" is the Stop button. */
+export type TurnCancelRequestedBy = "stop" | "reload" | "replace" | "rewind";
+
 /**
- * Append-only record of message dispatch and turn endings, for the hourly health check that
- * catches "a turn was interrupted without anyone pressing Stop". The timeline itself lives in
- * memory only, so without this file nothing outside the daemon can tell an interrupt caused by
- * a message (the bug this exists to catch) from one caused by the Stop button.
+ * Append-only record of message dispatch and turn endings, for the periodic (15 minute) health
+ * check that catches "a turn was interrupted without anyone pressing Stop". The timeline itself
+ * lives in memory only, so without this file nothing outside the daemon can tell an interrupt
+ * caused by a message (the bug this exists to catch) from one caused by the Stop button.
  *
  * Record kinds:
  * - `send`: a message was accepted for an agent, with how it was dispatched.
- * - `cancel_request`: someone asked to stop the running turn (the Stop button, or a replacement).
+ * - `cancel_request`: a turn cancellation was asked for; `detail` says by whom.
  * - `turn_started` / `turn_completed` / `turn_failed` / `turn_canceled`: the turn's own events.
  *
  * Best effort only: auditing must never break a send or a turn.
