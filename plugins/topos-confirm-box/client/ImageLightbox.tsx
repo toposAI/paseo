@@ -49,7 +49,7 @@ export function ImageLightbox({
 }) {
   const touch = isTouchDevice();
   const count = sources.length;
-  const current = index === null ? null : sources[index] ?? null;
+  const current = index === null ? null : (sources[index] ?? null);
   const prev = useCallback(() => {
     if (index !== null) onChange(neighborIndex(index, count, -1));
   }, [index, count, onChange]);
@@ -64,8 +64,7 @@ export function ImageLightbox({
 
   // ←/→ で前後(Web のみ)。Esc は react-native-web の Modal が keyup で onRequestClose を呼ぶのでここでは扱わない。
   useEffect(() => {
-    if (Platform.OS !== "web" || current === null || count < 2)
-      return undefined;
+    if (Platform.OS !== "web" || current === null || count < 2) return undefined;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "ArrowLeft") prev();
       else if (e.key === "ArrowRight") next();
@@ -114,22 +113,15 @@ export function ImageLightbox({
         paddingVertical: 24,
       },
     }),
-    []
+    [],
   );
 
   return (
-    <Modal
-      visible={current !== null}
-      transparent
-      animationType="fade"
-      onRequestClose={onClose}
-    >
+    <Modal visible={current !== null} transparent animationType="fade" onRequestClose={onClose}>
       <View style={st.wrap}>
         <View style={st.bar}>
           {/* カード側の「(n/m枚目)」と同じ書き方に揃える(2026-11-07 指摘「1 / 1 と (1/2枚目) が別物」)。 */}
-          <Text style={st.title}>
-            {index === null ? "" : `(${index + 1}/${count}枚目)`}
-          </Text>
+          <Text style={st.title}>{index === null ? "" : `(${index + 1}/${count}枚目)`}</Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="閉じる"
@@ -152,9 +144,7 @@ export function ImageLightbox({
           ) : null}
           {touch ? (
             <View style={st.backdrop}>
-              {current ? (
-                <ZoomableImage uri={current.uri} label="拡大した添付画像" />
-              ) : null}
+              {current ? <ZoomableImage uri={current.uri} label="拡大した添付画像" /> : null}
             </View>
           ) : (
             /* PC は従来どおり: 画像の上を含め、‹ › 以外の所を押すと閉じる。拡大はブラウザ標準(トラックパッド)。 */

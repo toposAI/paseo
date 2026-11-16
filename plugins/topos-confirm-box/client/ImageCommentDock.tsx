@@ -48,7 +48,7 @@ export interface SavedComment {
 
 function useSavedSync(
   saved: SavedComment | undefined,
-  setText: (f: (c: string) => string) => void
+  setText: (f: (c: string) => string) => void,
 ) {
   const savedText = saved?.text ?? "";
   const prev = useRef(savedText);
@@ -98,10 +98,7 @@ export function ImageCommentDock({
   // 送信中は押し直しを黙って無視する(2026-11-06 出口レビュー指摘4)。送信側も送信中は false を
   // 返すため、素通しすると二度押しで「送れませんでした」と誤って出てしまう。
   const busyRef = useRef(false);
-  const appendDictated = useCallback(
-    (said: string) => setText((cur) => cur + said),
-    []
-  );
+  const appendDictated = useCallback((said: string) => setText((cur) => cur + said), []);
   const tools = usePaneInputTools(appendDictated);
   useSavedSync(saved, setText);
   const submit = useCallback(async () => {
@@ -116,16 +113,12 @@ export function ImageCommentDock({
     }
     if (!ok) {
       setNoticeOk(false);
-      setNotice(
-        saved
-          ? "保存できませんでした"
-          : "送れませんでした(投函元スレに届いていません)"
-      );
+      setNotice(saved ? "保存できませんでした" : "送れませんでした(投函元スレに届いていません)");
       return;
     }
     setText("");
     setNoticeOk(true);
-    setNotice(saved ? SAVED_NOTICE : sentNotice ?? "コメントを送りました");
+    setNotice(saved ? SAVED_NOTICE : (sentNotice ?? "コメントを送りました"));
   }, [text, send, label, sentNotice, saved]);
   const clearSaved = useCallback(async () => {
     if (!saved || busyRef.current) return;
@@ -147,7 +140,7 @@ export function ImageCommentDock({
     () => ({ ...colors, surface1: colors.surface1 ?? colors.surface0 }),
     // colors 自体が変われば surface0 も変わる(個別に並べると「余計な依存」と叱られる)。
     // oxlint-disable-next-line eslint-plugin-react-hooks/exhaustive-deps
-    [colors]
+    [colors],
   );
   const st = useMemo(
     () => ({
@@ -170,12 +163,7 @@ export function ImageCommentDock({
       notice: { color: "#ffb4a8", fontSize: 12, padding: 8 },
       noticeOk: { color: colors.foreground, fontSize: 12, padding: 8 },
     }),
-    [
-      colors.surface0,
-      colors.surface1,
-      colors.foregroundMuted,
-      colors.foreground,
-    ]
+    [colors.surface0, colors.surface1, colors.foregroundMuted, colors.foreground],
   );
   const justSaved = notice === SAVED_NOTICE;
   return (
@@ -199,20 +187,14 @@ export function ImageCommentDock({
         <Text style={noticeOk ? st.noticeOk : st.notice}>{notice}</Text>
       ) : null}
       {/* マイクが使えない環境で押したときの理由をここに出す(本体の composer にも案内が出る)。 */}
-      {tools.toolNotice ? (
-        <Text style={st.notice}>{tools.toolNotice}</Text>
-      ) : null}
+      {tools.toolNotice ? <Text style={st.notice}>{tools.toolNotice}</Text> : null}
       <PaneComposer
         colors={composerColors}
         text={text}
         onChangeText={setText}
         tools={tools}
-        disabledReason={
-          send ? null : disabledReason ?? "この画面では送れません"
-        }
-        placeholder={
-          saved ? "この画像へのコメント(保存)" : "この画像へのコメント"
-        }
+        disabledReason={send ? null : (disabledReason ?? "この画面では送れません")}
+        placeholder={saved ? "この画像へのコメント(保存)" : "この画像へのコメント"}
         maxLength={COMMENT_MAX}
         sendable={text.trim().length > 0 && send !== null}
         onSend={submitPress}
