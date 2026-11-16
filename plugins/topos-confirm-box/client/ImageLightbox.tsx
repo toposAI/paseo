@@ -10,6 +10,7 @@ import { Image, Modal, Platform, Pressable, Text, View } from "react-native";
 import { neighborIndex } from "../shared/image-nav.js";
 import type { ImageCommentColors } from "./ImageCommentDock.js";
 import { ImageCommentDock } from "./ImageCommentDock.js";
+import type { SavedComment } from "./ImageCommentDock.js";
 import { isTouchDevice, ZoomableImage } from "./ZoomableImage.js";
 
 interface Source {
@@ -24,6 +25,8 @@ export interface ImageComment {
   /** 送れない理由(あれば欄に出す)。 */
   disabledReason?: string | null;
   testID?: string;
+  /** 保存モード(その場で送らず保存する)。保存済みの本文と消す操作。 */
+  saved?: SavedComment;
 }
 
 export function ImageLightbox({
@@ -164,6 +167,8 @@ export function ImageLightbox({
         </View>
         {comment && colors ? (
           <ImageCommentDock
+            key={index}
+            saved={comment.saved}
             label={comment.label}
             colors={colors}
             send={comment.send}

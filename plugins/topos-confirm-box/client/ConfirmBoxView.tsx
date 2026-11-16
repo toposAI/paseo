@@ -12,6 +12,8 @@ import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } fr
 import type { LayoutChangeEvent } from "react-native";
 import { ImageLightbox } from "./ImageLightbox.js";
 import { CardShot, CardTitle } from "./CardShot.js";
+import { clampShot, ShotCarousel } from "./ShotCarousel.js";
+import { captionOf, useCardImageComments } from "./use-card-image-comments.js";
 import { captionToShow } from "../shared/card-title.js";
 import { optionDisabledByAck } from "../shared/option-ack.js";
 import type { OptionAckLike } from "../shared/option-ack.js";
@@ -1839,25 +1841,49 @@ function ItemCard({
   const busy = optionDisabledByAck(ack);
   const footBtnStyle = busy ? StyleSheet.flatten([styles.footBtn, styles.off]) : styles.footBtn;
   const [zoom, setZoom] = useState<number | null>(null);
-  const closeZoom = useCallback(() => setZoom(null), []);
+  // カードに出している1枚(0始まり)。複数枚は左右スワイプ/矢印で移る(縦には並べない)。
+  const [shotIdx, setShotIdx] = useState(0);
+  // 拡大を閉じたときは、拡大で見ていた画像へカードの1枚を合わせる。
+  const closeZoom = useCallback(() => {
+    setZoom((z) => {
+      if (z !== null) setShotIdx(z);
+      return null;
+    });
+  }, []);
   // 画像のコメントを送る口。カードの会話ペインと同じ部品(CardChatPane)を、拡大表示の間だけ
   // 画面に出さずに置いて使う(投函元の解決・台帳への記録・振り替えを1か所に保つ)。
   const commentSendRef = useRef<((text: string) => Promise<boolean>) | null>(null);
-  // 画像へのコメントではカードを閉じない(2026-11-08 ユーザー逐語「1枚の画像にコメントした直後に
-  // その確認箱終了にするのやめて、僕が全部の画像を確認した後に僕が手動で完了ボタンを押します」)。
+  // 画像へのコメントはその場で送らず、サーバーへ保存する。「完了」(や選択肢)でカードを離れるとき、
+  // 保存分を画像ごとの印つきで1通にまとめて送る(UIの最終チェックと同じ決まり。2026-11-09)。
   // 閉じるのはカードの「完了」ボタンだけ。拡大表示を閉じるのは closeZoom。
+  const imgc = useCardImageComments(item, commentSendRef, zoom);
+  const { comments: imgComments, flush: flushImages, drop: dropImages } = imgc;
   // 拡大表示に渡すコメント欄の設定(毎回新しいオブジェクトを渡さない)。
   const lightboxComment = useMemo(
     () => ({
-      label: zoom === null ? "" : (item.imageCaptions?.[zoom] ?? `${zoom + 1}枚目の画像`),
-      send: (text: string) =>
-        commentSendRef.current ? commentSendRef.current(text) : Promise.resolve(false),
+      label: zoom === null ? "" : captionOf(item, zoom),
+      send: imgc.send,
+      saved: imgc.savedAt,
       testID: "lightbox-image-composer",
     }),
-    [zoom, item.imageCaptions],
+    [zoom, item, imgc.send, imgc.savedAt],
   );
   const reject = useCallback(() => onReject(item), [onReject, item]);
-  const complete = useCallback(() => onComplete(item), [onComplete, item]);
+  // 完了: 保存した画像コメントを1通にまとめて送ってから閉じる(送れなければ閉じず、保存は残す)。
+  const complete = useCallback(async () => {
+    if (!(await flushImages())) return;
+    void dropImages();
+    onComplete(item);
+  }, [flushImages, dropImages, onComplete, item]);
+  const completePress = useCallback(() => void complete(), [complete]);
+  // 選択肢・回答でカードを離れるときも、保存したコメントを取りこぼさない。
+  const chooseFlushed = useCallback(
+    async (it: ConfirmBoxItem, optionId: string) => {
+      if (!(await flushImages())) return;
+      await onChoose(it, optionId);
+    },
+    [flushImages, onChoose],
+  );
   const toggleBg = useCallback(() => {
     setBgOpen((v) => {
       if (!v) onBackground();
@@ -1872,14 +1898,25 @@ function ItemCard({
     onToggle(item.id);
     switchPane?.();
   }, [onToggle, item.id, switchPane]);
-  const deny = useCallback(() => void onChoose(item, "__deny"), [item, onChoose]);
+  const deny = useCallback(() => void chooseFlushed(item, "__deny"), [item, chooseFlushed]);
   const answer = useCallback(
-    (answers: Record<string, string>) => void onAnswer(item, answers),
-    [item, onAnswer],
+    (answers: Record<string, string>) =>
+      void (async () => {
+        if (!(await flushImages())) return;
+        await onAnswer(item, answers);
+      })(),
+    [item, onAnswer, flushImages],
   );
   const created = useMemo(() => formatCreated(item.ts), [item.ts]);
   // 添付画像の data URI はデータが変わったときだけ作り直す(lint: jsx-no-new-object-as-prop)。
   const imageSources = useItemImageSources(item);
+  const moveShot = useCallback(
+    (d: -1 | 1) => setShotIdx((i) => clampShot(i, d, imageSources.length)),
+    [imageSources.length],
+  );
+  const shown = Math.min(shotIdx, Math.max(0, imageSources.length - 1));
+  const shownSource = imageSources[shown];
+  const shownCaption = captionToShow(item.imageCaptions?.[shown], item.subject);
   const questions = item.questions ?? NO_QUESTIONS;
   return (
     // ペイン切替は件名の押下だけ。外枠を Pressable にすると、右ペインが開いている間 react-native-web が
@@ -1925,19 +1962,31 @@ function ItemCard({
             {ackText(ack)}
           </Text>
         ) : null}
-        {imageSources.length > 0 ? (
-          <View style={styles.imageRow}>
-            {imageSources.map((source, i) => (
-              <View key={source.key} style={styles.imageItem}>
-                <CardShot source={source} index={i} label="添付画像" onZoom={setZoom} />
-                {captionToShow(item.imageCaptions?.[i], item.subject) ? (
-                  <Text style={styles.muted}>
-                    {captionToShow(item.imageCaptions?.[i], item.subject)}
-                  </Text>
-                ) : null}
-              </View>
-            ))}
-          </View>
+        {shownSource ? (
+          <ShotCarousel
+            index={shown}
+            total={imageSources.length}
+            onMove={moveShot}
+            active={open && zoom === null}
+          >
+            <View key={shownSource.key} style={styles.imageItem}>
+              <CardShot source={shownSource} index={shown} label="添付画像" onZoom={setZoom} />
+              {shownCaption ? <Text style={styles.muted}>{shownCaption}</Text> : null}
+              {imgComments.saved.some((c) => c.index === shown) ? (
+                <Text style={styles.savedNote}>✓ この画像のコメントは保存済み</Text>
+              ) : null}
+            </View>
+          </ShotCarousel>
+        ) : null}
+        {imgComments.saved.length > 0 ? (
+          <Text style={styles.muted}>
+            コメント {imgComments.saved.length}/{imageSources.length} 枚(完了でまとめて送ります)
+          </Text>
+        ) : null}
+        {imgc.flushFailed ? (
+          <Text style={styles.ackFail}>
+            保存したコメントを送れませんでした。もう一度押してください
+          </Text>
         ) : null}
         <ImageLightbox
           sources={imageSources}
@@ -1947,8 +1996,8 @@ function ItemCard({
           colors={colors}
           comment={lightboxComment}
         />
-        {/* 拡大表示の間だけ、コメント送信用の会話部品を画面に出さずに置く(2026-11-06)。 */}
-        {zoom === null ? null : (
+        {/* 画像つきカードは、「完了」の一括送信に使う会話部品を画面に出さずに置く(2026-11-06)。 */}
+        {imageSources.length === 0 ? null : (
           <View style={HIDDEN_PANE}>
             <CardChatPane
               item={item}
@@ -1971,7 +2020,12 @@ function ItemCard({
             onDeny={deny}
           />
         ) : (
-          <PlainOptions item={item} styles={styles} disabled={busy} onChoose={onChoose} />
+          <PlainOptions
+            item={item}
+            styles={styles}
+            disabled={busy || imgc.flushing}
+            onChoose={chooseFlushed}
+          />
         )}
         {open && questions.length === 0 ? (
           <Text style={styles.text}>{joinTitleWords(item.summary)}</Text>
@@ -2002,7 +2056,7 @@ function ItemCard({
               accessibilityLabel="このカードを完了にして閉じる(数秒は元に戻せる)"
               disabled={busy}
               style={footBtnStyle}
-              onPress={complete}
+              onPress={completePress}
             >
               <Text style={styles.footText}>✓ 完了</Text>
             </Pressable>
