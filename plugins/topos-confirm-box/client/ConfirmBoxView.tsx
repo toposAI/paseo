@@ -925,17 +925,20 @@ export function ConfirmBoxView({
       <View style={s.listColumn}>
         <View style={s.row}>
           {/* まだ一度も取れていない間は 0 を「0件」と誤読させない(前回の表示があればそれを出す)。
-              2026-11-16: 確認箱を開いた直後が「全て 0」に見え、手で更新すると出る、と報告された。 */}
-          {data === null
-            ? chip("読み込み中…", true, () => {})
-            : UI_SCOPES.map((k) =>
-                chip(`${UI_SCOPE_LABELS[k]} ${scopeNumbers[k]}`, uiScope === k, () =>
-                  chooseScope(k),
-                ),
-              )}
+              2026-11-16: 確認箱を開いた直後が「全て 0」に見え、手で更新すると出る、と報告された。
+              2026-11-17: 取得に失敗し続けたときに「読み込み中」が永久に出ないよう、
+              失敗時は「取得できません」に切り替える(下の「読み込めません: …」と矛盾させない)。 */}
+          {data === null ? (
+            <Text style={s.muted}>{error ? "取得できません" : "読み込み中…"}</Text>
+          ) : (
+            UI_SCOPES.map((k) =>
+              chip(`${UI_SCOPE_LABELS[k]} ${scopeNumbers[k]}`, uiScope === k, () => chooseScope(k)),
+            )
+          )}
         </View>
         <Pressable accessibilityRole="button" style={s.filterLine} onPress={toggleFilter}>
-          <Text style={s.text}>{filterSummary}</Text>
+          {/* 未取得の間に「…0件」と出すと、チップと同じ誤読(取得前の0)がここに残る。 */}
+          <Text style={s.text}>{data === null ? "一覧を読み込み中…" : filterSummary}</Text>
           <Text style={s.muted}>{filterOpen ? "▲" : "▼"}</Text>
         </Pressable>
         <BreakdownLine styles={s} />
