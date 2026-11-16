@@ -26,7 +26,7 @@ export interface ImageComment {
   disabledReason?: string | null;
   testID?: string;
   /** 保存モード(その場で送らず保存する)。保存済みの本文と消す操作。 */
-  saved?: SavedComment;
+  saved: SavedComment;
 }
 
 export function ImageLightbox({
@@ -49,7 +49,7 @@ export function ImageLightbox({
 }) {
   const touch = isTouchDevice();
   const count = sources.length;
-  const current = index === null ? null : (sources[index] ?? null);
+  const current = index === null ? null : sources[index] ?? null;
   const prev = useCallback(() => {
     if (index !== null) onChange(neighborIndex(index, count, -1));
   }, [index, count, onChange]);
@@ -64,7 +64,8 @@ export function ImageLightbox({
 
   // ←/→ で前後(Web のみ)。Esc は react-native-web の Modal が keyup で onRequestClose を呼ぶのでここでは扱わない。
   useEffect(() => {
-    if (Platform.OS !== "web" || current === null || count < 2) return undefined;
+    if (Platform.OS !== "web" || current === null || count < 2)
+      return undefined;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "ArrowLeft") prev();
       else if (e.key === "ArrowRight") next();
@@ -86,7 +87,12 @@ export function ImageLightbox({
         paddingBottom: 8,
       },
       title: { color: "#fff", fontSize: 14 },
-      close: { color: "#fff", fontSize: 24, paddingHorizontal: 12, paddingVertical: 4 },
+      close: {
+        color: "#fff",
+        fontSize: 24,
+        paddingHorizontal: 12,
+        paddingVertical: 4,
+      },
       // マウスで押した後に残る緑のフォーカス枠を消す(Web だけ)。キーボードは Esc で閉じられるので操作は損なわない。
       press: Platform.select({
         web: { outlineWidth: 0, borderRadius: 6 },
@@ -101,17 +107,29 @@ export function ImageLightbox({
       },
       backdrop: { flex: 1, alignSelf: "stretch" as const },
       img: { flex: 1, alignSelf: "stretch" as const },
-      nav: { color: "#fff", fontSize: 32, paddingHorizontal: 10, paddingVertical: 24 },
+      nav: {
+        color: "#fff",
+        fontSize: 32,
+        paddingHorizontal: 10,
+        paddingVertical: 24,
+      },
     }),
-    [],
+    []
   );
 
   return (
-    <Modal visible={current !== null} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal
+      visible={current !== null}
+      transparent
+      animationType="fade"
+      onRequestClose={onClose}
+    >
       <View style={st.wrap}>
         <View style={st.bar}>
           {/* カード側の「(n/m枚目)」と同じ書き方に揃える(2026-11-07 指摘「1 / 1 と (1/2枚目) が別物」)。 */}
-          <Text style={st.title}>{index === null ? "" : `(${index + 1}/${count}枚目)`}</Text>
+          <Text style={st.title}>
+            {index === null ? "" : `(${index + 1}/${count}枚目)`}
+          </Text>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="閉じる"
@@ -134,7 +152,9 @@ export function ImageLightbox({
           ) : null}
           {touch ? (
             <View style={st.backdrop}>
-              {current ? <ZoomableImage uri={current.uri} label="拡大した添付画像" /> : null}
+              {current ? (
+                <ZoomableImage uri={current.uri} label="拡大した添付画像" />
+              ) : null}
             </View>
           ) : (
             /* PC は従来どおり: 画像の上を含め、‹ › 以外の所を押すと閉じる。拡大はブラウザ標準(トラックパッド)。 */
