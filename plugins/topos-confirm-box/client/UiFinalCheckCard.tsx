@@ -98,7 +98,7 @@ function pendingNote(failed: boolean, count: number, total: number): string | nu
     return "まとめて送れませんでした(保存したコメントは残っています。もう一度ボタンで送り直せます)";
   }
   const progress = commentProgress(count, total);
-  return progress ? `${progress} 保存済み(完了でまとめて送ります)` : null;
+  return progress ? `${progress}(完了でまとめて送ります)` : null;
 }
 
 /**

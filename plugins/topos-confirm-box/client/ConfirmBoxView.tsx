@@ -350,7 +350,7 @@ export function ConfirmBoxView({
       },
       muted: { color: c.foregroundMuted, fontSize: 12 },
       // 保存済みの注記。薄い灰色だと背景に埋もれるので本文色で出す。
-      savedNote: { color: c.foreground, fontSize: 12 },
+      savedNote: { color: c.foreground, fontSize: 13, fontWeight: "600" },
       text: { color: c.foreground, fontSize: 13 },
       badge: { color: c.accent, fontSize: 11 },
       // 返事の目印。UIの最終チェックカードの状態チップ(UiFinalCheckCard)と同じ見た目に揃える。
@@ -1979,7 +1979,7 @@ function ItemCard({
           </ShotCarousel>
         ) : null}
         {imgComments.saved.length > 0 ? (
-          <Text style={styles.muted}>
+          <Text style={styles.savedNote}>
             コメント {imgComments.saved.length}/{imageSources.length} 枚(完了でまとめて送ります)
           </Text>
         ) : null}

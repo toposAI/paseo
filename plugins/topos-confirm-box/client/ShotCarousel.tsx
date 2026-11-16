@@ -11,7 +11,7 @@ import type { ReactNode } from "react";
 const SWIPE_MIN = 40;
 
 const bar = { flexDirection: "row" as const, alignItems: "center" as const, gap: 8 };
-const count = { color: "#8b93a1", fontSize: 12, flex: 1 };
+const count = { color: "#1f2937", fontSize: 13, fontWeight: "600" as const, flex: 1 };
 const arrow = {
   width: 44,
   height: 36,
@@ -19,10 +19,10 @@ const arrow = {
   justifyContent: "center" as const,
   borderRadius: 8,
   borderWidth: 1,
-  borderColor: "#8b93a1",
+  borderColor: "#4b5563",
 };
 const arrowOff = { ...arrow, opacity: 0.3 };
-const arrowText = { color: "#8b93a1", fontSize: 18, fontWeight: "600" as const };
+const arrowText = { color: "#374151", fontSize: 18, fontWeight: "600" as const };
 const arrowTextLight = { ...arrowText, color: "#fff" };
 const countMid = { ...count, textAlign: "center" as const };
 const countLight = { ...countMid, color: "#fff" };
@@ -136,7 +136,7 @@ export function ShotNav({
         testID="shot-count"
         accessibilityLiveRegion="polite"
       >
-        {index + 1} / {total}
+        画像 {index + 1} / {total}
       </Text>
       <Arrow delta={1} disabled={index >= total - 1} light={light} onMove={onMove} />
     </View>
