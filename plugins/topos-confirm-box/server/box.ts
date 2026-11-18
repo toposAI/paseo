@@ -155,6 +155,7 @@ function applyItem(items: Map<string, ConfirmBoxItem>, e: Record<string, unknown
     stoppedCount: normalizeStoppedCount(e.stopped_count),
     ...reporterField(e.reporter),
     ...imagesField(e.images, e.image_captions),
+    ...reportUrlField(e.report_url),
     options,
     recommended: normalizeRecommended(e.recommended, options),
     state: "new",
@@ -168,6 +169,17 @@ function applyItem(items: Map<string, ConfirmBoxItem>, e: Record<string, unknown
     workspaceId: null,
     ts: e.ts,
   });
+}
+
+/**
+ * 投函時に渡された報告の公開URL(`notify_box.deposit(report_url=…)`)。書き込み側と同じ条件
+ * (https のみ・2000字まで)で受け、満たさない行は欄ごと載せない(押しても開けないURLを出さない)。
+ */
+export function reportUrlField(value: unknown): { reportUrl?: string } {
+  if (typeof value !== "string") return {};
+  const url = value.trim();
+  if (!/^https:\/\//i.test(url) || url.length > 2000) return {};
+  return { reportUrl: url };
 }
 
 function applyAck(items: Map<string, ConfirmBoxItem>, e: Record<string, unknown>): void {

@@ -151,6 +151,12 @@ export const ConfirmBoxItemSchema = z.object({
     .optional(),
   /** 各画像の1行キャプション(images と同じ順)。何の画面か・pc/iphone をカードに出す。 */
   imageCaptions: z.array(z.string()).optional(),
+  /**
+   * 投函時に渡された「判断のもとになった報告」の公開URL(`notify_box.deposit(report_url=…)`)。
+   * カードの背景(本文の余白)を押すとこの報告の全文を開く。無いカードは押しても開かない
+   * (2026-11-08 ユーザー原文「確認箱の背景押したらこの報告をひらけばいいのでは？」)。
+   */
+  reportUrl: z.string().optional(),
   /** 通知の束ね: 同一source+同一内容の未読をまとめた件数(2件以上のときだけ入る)。 */
   dupCount: z.number().int().optional(),
   /** 束ねた全項目の id(代表を含む)。既読にするときは全部に ack する。 */
@@ -370,6 +376,11 @@ export const ReportRowSchema = z.object({
   agentId: z.string(),
   agentName: z.string(),
   unread: z.boolean(),
+  /**
+   * この報告を出したカードが完了(決定/承認)済みか。既定の一覧には出さない(消さない。
+   * 「完了も表示」で開ける)。カードと報告は公開URL(`report_url`)の完全一致で結ぶ。
+   */
+  completed: z.boolean(),
 });
 export type ReportRowView = z.infer<typeof ReportRowSchema>;
 

@@ -8,7 +8,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCachedList, setCachedList, STALE_WRITE_NOTICE } from "./list-cache.js";
 import type { ComponentProps, ReactNode } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import {
+  Linking,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from "react-native";
 import type { LayoutChangeEvent } from "react-native";
 import { ImageLightbox } from "./ImageLightbox.js";
 import { CardShot, CardTitle } from "./CardShot.js";
@@ -30,6 +38,7 @@ import {
   confirmBoxDecideRpc,
   confirmBoxListRpc,
   confirmBoxPermitRpc,
+  reportsListRpc,
   cardChatSeenRpc,
   countOpen,
   judgmentTabRows,
@@ -56,6 +65,8 @@ import {
 import { onBoxChanged, notifyBoxChanged } from "./events.js";
 import { PriorityView } from "./PriorityView.js";
 import { BugReportsView } from "./BugReportsView.js";
+import { ReportViewer } from "./ReportsView.js";
+import { findReportByUrl, reportUrlOf } from "../shared/card-report.js";
 import {
   HeaderIconBar,
   type HeaderTabId,
@@ -95,6 +106,7 @@ import type {
   ConfirmBoxItem,
   ConfirmBoxListOutput,
   ConfirmBoxPriority,
+  ReportRowView,
 } from "../shared/contract.js";
 
 const REFRESH_MS = 30_000;
@@ -322,6 +334,16 @@ export function ConfirmBoxView({
     const tap = touch ? { minHeight: 44, justifyContent: "center" as const } : {};
     return {
       root: { flex: 1, backgroundColor: c.surface0 },
+      // カードの背景押下で開く報告の全文。右ペインと同じく、狭い幅では全画面で重ねる。
+      reportOverlay: {
+        position: "absolute" as const,
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        backgroundColor: c.surface0,
+        zIndex: 10,
+      },
       flex: { flex: 1 },
       splitRow: { flex: 1, flexDirection: "row" as const },
       body: { padding: LIST_GRID_PADDING, gap: 8 },
@@ -580,6 +602,85 @@ export function ConfirmBoxView({
     setDepth("expanded");
   }, []);
   const openBackground = useCallback(() => setDepth("background"), []);
+  // カードの背景(本文の余白)を押したときに開く報告。投函時に渡された公開URLで「報告」タブの
+  // 1行を引き、その全文(本文・画像・報告元)を重ねて出す(2026-11-08 ユーザー原文
+  // 「確認箱の背景押したらこの報告をひらけばいいのでは？」)。
+  const reportsList = useRpc(reportsListRpc);
+  const [reportRow, setReportRow] = useState<ReportRowView | null>(null);
+  // 一覧から行を引けなかったときの逃げ道。押下から非同期を挟んで window.open すると
+  // iPhone では黙って止められることがあるので、外部で開くのは「利用者のもう一度の押下」から行う。
+  const [reportFallbackUrl, setReportFallbackUrl] = useState<string | null>(null);
+  const openCardReport = useCallback(
+    (item: ConfirmBoxItem) => {
+      const url = reportUrlOf(item);
+      if (!url) return;
+      setReportRow(null);
+      setReportFallbackUrl(null);
+      void (async () => {
+        try {
+          const res = await reportsList({});
+          const row = findReportByUrl(res.reports, url);
+          if (row) {
+            setReportRow(row);
+            return;
+          }
+        } catch {
+          /* 報告一覧が取れなくても、外部で開く手は残す */
+        }
+        setReportFallbackUrl(url);
+      })();
+    },
+    [reportsList],
+  );
+  const closeCardReport = useCallback(() => {
+    setReportRow(null);
+    setReportFallbackUrl(null);
+  }, []);
+  const openFallbackUrl = useCallback(() => {
+    if (!reportFallbackUrl) return;
+    const url = reportFallbackUrl;
+    setReportFallbackUrl(null);
+    void Linking.openURL(url).catch(() => setNotice("報告を開けませんでした"));
+  }, [reportFallbackUrl]);
+  /** 押して開いた報告の重ね表示。行が引けなかったときは、外部で開くボタンを出す。 */
+  const cardReportOverlay = () => {
+    if (reportRow) {
+      return (
+        <ScrollView
+          style={s.reportOverlay}
+          contentContainerStyle={s.body}
+          testID="card-report-viewer"
+        >
+          <ReportViewer report={reportRow} theme={theme} onBack={closeCardReport} />
+        </ScrollView>
+      );
+    }
+    if (!reportFallbackUrl) return null;
+    // 外部で開くのは押下から直接呼ぶ(非同期の後の window.open は iPhone で止められる)
+    return (
+      <View style={s.reportOverlay} testID="card-report-fallback">
+        <View style={s.body}>
+          <Text style={s.muted}>この報告は一覧から開けませんでした。</Text>
+          <Pressable
+            style={s.btn}
+            accessibilityRole="button"
+            testID="card-report-fallback-open"
+            onPress={openFallbackUrl}
+          >
+            <Text style={s.btnText}>別のページで開く</Text>
+          </Pressable>
+          <Pressable
+            style={s.btn}
+            accessibilityRole="button"
+            testID="card-report-fallback-back"
+            onPress={closeCardReport}
+          >
+            <Text style={s.btnText}>← 戻る</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  };
   /**
    * 「受け取りました」を最低 ACK_VISIBLE_MS 見せてから、一覧から畳む。
    * サーバーの一覧を取り直す(=重い)のを待たずに消すので、押した手応えがすぐ返る。
@@ -1028,6 +1129,7 @@ export function ConfirmBoxView({
                     replyMark={data?.cardMarks?.[item.id]}
                     anyPaneOpen={pane !== null}
                     onOpenPane={openCard}
+                    onOpenReport={openCardReport}
                   />
                 ) : null}
               </View>
@@ -1039,35 +1141,41 @@ export function ConfirmBoxView({
   }
 
   return (
-    <SplitLayout styles={s} compact={compact} pane={paneEl}>
-      <View style={s.flex}>
-        <HeaderSlot
-          show={openScreen !== undefined}
-          active={shownTab}
-          counts={counts}
-          colors={c}
-          onSelect={selectFromHeader}
-          onRefresh={refreshFromHeader}
-          toggle={headerToggle}
-          touch={touch}
-        />
-        <ScrollView key={reloadN} style={s.flex} contentContainerStyle={s.body}>
-          <InlineToggle show={openScreen === undefined} toggle={headerToggle} styles={s} />
-          {content}
-        </ScrollView>
-        {shownTab === "priority" ? <ChatDock colors={c} agentId={PRIORITY_CHAT_AGENT_ID} /> : null}
-        {/* 下部バーから開いた画面(`mode` が box 以外)はタブ1枚だけなので、並びは出さない。 */}
-        <TabStrip
-          mode={stripMode(mode, openScreen !== undefined)}
-          tabs={tabs}
-          shownTab={shownTab}
-          counts={counts}
-          selectTab={selectTab}
-          styles={s}
-          colors={c}
-        />
-      </View>
-    </SplitLayout>
+    <View style={s.flex}>
+      <SplitLayout styles={s} compact={compact} pane={paneEl}>
+        <View style={s.flex}>
+          <HeaderSlot
+            show={openScreen !== undefined}
+            active={shownTab}
+            counts={counts}
+            colors={c}
+            onSelect={selectFromHeader}
+            onRefresh={refreshFromHeader}
+            toggle={headerToggle}
+            touch={touch}
+          />
+          <ScrollView key={reloadN} style={s.flex} contentContainerStyle={s.body}>
+            <InlineToggle show={openScreen === undefined} toggle={headerToggle} styles={s} />
+            {content}
+          </ScrollView>
+          {shownTab === "priority" ? (
+            <ChatDock colors={c} agentId={PRIORITY_CHAT_AGENT_ID} />
+          ) : null}
+          {/* 下部バーから開いた画面(`mode` が box 以外)はタブ1枚だけなので、並びは出さない。 */}
+          <TabStrip
+            mode={stripMode(mode, openScreen !== undefined)}
+            tabs={tabs}
+            shownTab={shownTab}
+            counts={counts}
+            selectTab={selectTab}
+            styles={s}
+            colors={c}
+          />
+        </View>
+      </SplitLayout>
+      {/* カードの背景を押して開いた報告。一覧の上に全画面で重ね、← 戻るでカードへ戻る。 */}
+      {cardReportOverlay()}
+    </View>
   );
 }
 
@@ -1817,6 +1925,7 @@ function ItemCard({
   paneOpen,
   anyPaneOpen,
   onOpenPane,
+  onOpenReport,
   replyMark,
 }: {
   /** 押した直後の「受け取りました」。押せた瞬間に立てる(サーバーの返事は待たない)。 */
@@ -1843,6 +1952,8 @@ function ItemCard({
   /** 右ペインが(どの相手でも)開いているか。開いている間だけ、件名の押下でペインの相手を切り替える。 */
   anyPaneOpen: boolean;
   onOpenPane: (item: ConfirmBoxItem) => void;
+  /** カードの背景(本文の余白)を押したとき、その報告の全文を開く。 */
+  onOpenReport: (item: ConfirmBoxItem) => void;
 }) {
   const [bgOpen, setBgOpen] = useState(false);
   // 送信中・受け取り済みの間だけ押せなくする。失敗表示のあとは押し直せるよう戻す
@@ -1900,8 +2011,12 @@ function ItemCard({
     });
   }, [onBackground]);
   const openPane = useCallback(() => onOpenPane(item), [onOpenPane, item]);
-  // ペインの相手を切り替えるのは**件名を押したときだけ**(外枠は View なので、本文の余白を押しても何も起きない)。
+  // ペインの相手を切り替えるのは**件名を押したときだけ**。本文の余白(背景)の押下は報告を開くほうへ渡す。
   const switchPane = shouldSwitchPaneOnCardPress(anyPaneOpen, paneOpen) ? openPane : undefined;
+  // 背景の押下で開く報告。投函時に報告のURLが渡されていないカードは押しても何も起きない
+  // (`disabled` は使わない: react-native-web が中身ごと pointer-events:none にしてボタンまで死ぬ)。
+  const reportUrl = reportUrlOf(item);
+  const openReport = useCallback(() => onOpenReport(item), [onOpenReport, item]);
   // 件名の押下: 従来どおり展開の切替。右ペインが開いている間は、そのカードをペインの相手に切り替える。
   const headerPress = useCallback(() => {
     onToggle(item.id);
@@ -1928,10 +2043,10 @@ function ItemCard({
   const shownCaption = captionToShow(item.imageCaptions?.[shown], item.subject);
   const questions = item.questions ?? NO_QUESTIONS;
   return (
-    // ペイン切替は件名の押下だけ。外枠を Pressable にすると、右ペインが開いている間 react-native-web が
-    // disabled でカード全体を pointer-events:none にし、選択肢のボタンまで押せなくなる(6203a53 の切り分け)。
-    // PC幅は一覧を出したまま操作できることが前提なので、外枠はただの View にする。
-    <CardShell styles={styles} paneOpen={paneOpen}>
+    // ペイン切替は件名の押下だけ。外枠(背景)の押下は報告を開くほうへ渡す(CardShell の中)。
+    // `disabled` を渡すと react-native-web がカード全体を pointer-events:none にし、選択肢のボタンまで
+    // 押せなくなる(6203a53 の切り分け)ので、押せないカードは onPress を渡さないだけで済ませる。
+    <CardShell styles={styles} paneOpen={paneOpen} showReport={!!reportUrl} onReport={openReport}>
       {/* ここは素の <View> を挟まない: card の gap は直接の子にしか効かないため、挟むとカード内のすき間が消える。 */}
       <>
         {item.reporter ? <Text style={styles.reporter}>報告者: {item.reporter}</Text> : null}
@@ -2098,15 +2213,33 @@ function ItemCard({
 function CardShell({
   styles,
   paneOpen,
+  onReport,
+  showReport,
   children,
 }: {
   styles: Styles;
   paneOpen: boolean;
+  /** 背景(本文の余白)を押したときの報告を開く。 */
+  onReport?: () => void;
+  /** 報告のURLがあるカードだけ押せる(無いカードは押しても何も起きない)。 */
+  showReport?: boolean;
   children: ReactNode;
 }) {
+  // 背景押下で報告を開く(2026-11-08 ユーザー原文「確認箱の背景押したらこの報告をひらけばいいのでは？」)。
+  // **`disabled` は渡さない**: react-native-web は disabled の Pressable 配下を pointer-events:none にし、
+  // 中の選択肢・完了ボタンまで押せなくなる(6203a53 の切り分け)。押せないカードは onPress を渡さずに済ませる。
+  // カード自身の余白(padding)がそのまま押せる範囲なので、本文の余白の端まで届く。
   return (
     <View style={paneOpen ? styles.cellActive : styles.cell}>
-      <View style={paneOpen ? styles.cardActive : styles.card}>{children}</View>
+      <Pressable
+        style={paneOpen ? styles.cardActive : styles.card}
+        testID="card-report-background"
+        accessibilityRole={showReport ? "button" : undefined}
+        accessibilityLabel={showReport ? "このカードの報告を開く" : undefined}
+        onPress={showReport ? onReport : undefined}
+      >
+        {children}
+      </Pressable>
     </View>
   );
 }

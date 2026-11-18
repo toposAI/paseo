@@ -110,6 +110,7 @@ import {
   readReportRows,
 } from "./server/reports.js";
 import { appendDecision, readConfirmBox, resolveConfirmBoxDir } from "./server/box.js";
+import { completedReportUrls } from "./shared/card-report.js";
 import {
   VAULT_KEY_PREFIX,
   answerClaimingNote,
@@ -1921,6 +1922,14 @@ export default function contribute(server: PluginServerContext) {
     } catch {
       // 名前が引けなくても一覧は出す(登録時の名前か汎用名。内部IDは出さない)
     }
+    // 完了したカードの報告は既定の一覧に出さない(消さない。画面の「完了も表示」で開ける)。
+    // 結び付けは投函時に渡された公開URLの完全一致(shared/card-report.ts)。
+    let done = new Set<string>();
+    try {
+      done = completedReportUrls(readConfirmBox(dir).items);
+    } catch {
+      // 箱が読めなくても報告一覧は出す(完了の印だけ付かない)
+    }
     const reports = listReports(dir).map((r) => ({
       id: r.id,
       ts: r.ts,
@@ -1930,6 +1939,7 @@ export default function contribute(server: PluginServerContext) {
       agentId: r.agentId,
       agentName: r.agentName || (r.agentId ? (names.get(r.agentId) ?? "報告元のスレ") : ""),
       unread: r.unread,
+      completed: r.url !== "" && done.has(r.url),
     }));
     return { reports, unread: reports.filter((r) => r.unread).length };
   });

@@ -22,6 +22,7 @@ import {
 } from "../shared/contract.js";
 import type { ReportRowView } from "../shared/contract.js";
 import { splitReportBody } from "../shared/report-body.js";
+import { isReportVisible } from "../shared/card-report.js";
 import { notifyBoxChanged } from "./events.js";
 import { PaneComposer } from "./PaneComposer.js";
 import { Markdown } from "./shared-projects/Markdown.js";
@@ -57,34 +58,10 @@ function origin(r: ReportRowView): string {
   return r.agentId ? `${r.agentName || "名前のないスレ"}` : "報告元不明";
 }
 
-// oxlint-disable-next-line eslint/complexity
-export function ReportsView({ theme }: Pick<PluginHostProps, "theme">) {
-  const list = useRpc(reportsListRpc);
-  const ackAll = useRpc(reportsAckAllRpc);
-  const [reports, setReports] = useState<ReportRowView[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState("");
-  const [showRead, setShowRead] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [openId, setOpenId] = useState<string | null>(null);
-
-  const reload = useCallback(async () => {
-    try {
-      setReports((await list({})).reports);
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }, [list]);
-
-  useEffect(() => {
-    void reload();
-    const timer = setInterval(() => void reload(), REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [reload]);
-
+/** 報告一覧・本文で使う見た目(カードの背景押下から開くときも同じ見た目にする)。 */
+export function useReportStyles(theme: PluginHostProps["theme"]): Styles {
   const c = theme.colors;
-  const s = useMemo(
+  return useMemo(
     () => ({
       root: { gap: 8 },
       card: {
@@ -162,10 +139,51 @@ export function ReportsView({ theme }: Pick<PluginHostProps, "theme">) {
     }),
     [c],
   );
+}
 
-  const unread = (reports ?? []).filter((r) => r.unread).length;
-  const visible = (reports ?? []).filter((r) => showRead || r.unread);
+// oxlint-disable-next-line eslint/complexity
+export function ReportsView({ theme }: Pick<PluginHostProps, "theme">) {
+  const list = useRpc(reportsListRpc);
+  const ackAll = useRpc(reportsAckAllRpc);
+  const [reports, setReports] = useState<ReportRowView[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const [showRead, setShowRead] = useState(false);
+  // 完了したカードの報告は既定で出さない(消さない。「完了も表示」で開ける)。
+  const [showDone, setShowDone] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [openId, setOpenId] = useState<string | null>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      setReports((await list({})).reports);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, [list]);
+
+  useEffect(() => {
+    void reload();
+    const timer = setInterval(() => void reload(), REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [reload]);
+
+  const s = useReportStyles(theme);
+
+  // 既定の一覧に出ない完了分は数えない(「未読3」なのに一覧が空、を避ける)。
+  const unread = (reports ?? []).filter((r) => r.unread && !r.completed).length;
+  const done = (reports ?? []).filter((r) => r.completed).length;
+  const visible = (reports ?? []).filter((r) =>
+    isReportVisible(r, { showRead, showCompleted: showDone }),
+  );
+  // 出している中身と文言を合わせる(完了を出しているのに「未完了はありません」と出さない)
+  let emptyText = "未読の報告はありません";
+  if ((reports ?? []).length === 0) emptyText = "報告はありません";
+  else if (visible.length === 0 && done === (reports ?? []).length)
+    emptyText = "未完了の報告はありません";
   const toggleShowRead = useCallback(() => setShowRead((v) => !v), []);
+  const toggleShowDone = useCallback(() => setShowDone((v) => !v), []);
   const closeDetail = useCallback(() => {
     setOpenId(null);
     notifyBoxChanged();
@@ -213,13 +231,14 @@ export function ReportsView({ theme }: Pick<PluginHostProps, "theme">) {
           <Pressable accessibilityRole="button" style={s.sub} onPress={toggleShowRead}>
             <Text style={s.subText}>{showRead ? "既読を隠す" : "既読も表示"}</Text>
           </Pressable>
+          {done > 0 ? (
+            <Pressable accessibilityRole="button" style={s.sub} onPress={toggleShowDone}>
+              <Text style={s.subText}>{showDone ? "完了を隠す" : "完了も表示"}</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
-      {reports && visible.length === 0 && !error ? (
-        <Text style={s.meta}>
-          {reports.length === 0 ? "報告はありません" : "未読の報告はありません"}
-        </Text>
-      ) : null}
+      {reports && visible.length === 0 && !error ? <Text style={s.meta}>{emptyText}</Text> : null}
       {visible.map((r) => (
         <ReportCard key={r.id} report={r} styles={s} onOpen={setOpenId} />
       ))}
@@ -277,6 +296,7 @@ function ReportCard({
       <Text style={styles.meta}>
         {origin(report)} · {formatTs(report.ts)}
         {report.unread ? "" : " · 既読"}
+        {report.completed ? " · 完了" : ""}
       </Text>
     </Pressable>
   );
@@ -287,11 +307,14 @@ function ReportDetail({
   theme,
   styles,
   onBack,
+  backLabel = "← 一覧へ",
 }: {
   report: ReportRowView;
   theme: PluginHostProps["theme"];
   styles: Styles;
   onBack: () => void;
+  /** 戻るボタンの文言。「報告」タブからは一覧へ、カードの背景からはカードへ戻る。 */
+  backLabel?: string;
 }) {
   const open = useRpc(reportsOpenRpc);
   const [body, setBody] = useState<{ ok: boolean; message: string; markdown: string } | null>(null);
@@ -336,7 +359,7 @@ function ReportDetail({
     <View style={st.wrap}>
       <View style={styles.row}>
         <Pressable accessibilityRole="button" style={styles.sub} onPress={onBack}>
-          <Text style={styles.subText}>← 一覧へ</Text>
+          <Text style={styles.subText}>{backLabel}</Text>
         </Pressable>
         {report.url ? (
           <Pressable accessibilityRole="link" style={styles.sub} onPress={openUrl}>
@@ -368,6 +391,31 @@ function ReportDetail({
         <Text style={styles.meta}>{phrase("報告元が分からないため、コメントは送れません")}</Text>
       )}
     </View>
+  );
+}
+
+/**
+ * 確認箱のカードの背景(本文の余白)を押して開く報告の全文。
+ * 「報告」タブの詳細と同じ部品を使う(本文・画像・報告元へのコメントがそのまま効く)。
+ */
+export function ReportViewer({
+  report,
+  theme,
+  onBack,
+}: {
+  report: ReportRowView;
+  theme: PluginHostProps["theme"];
+  onBack: () => void;
+}) {
+  const styles = useReportStyles(theme);
+  return (
+    <ReportDetail
+      report={report}
+      theme={theme}
+      styles={styles}
+      onBack={onBack}
+      backLabel="← 戻る"
+    />
   );
 }
 
