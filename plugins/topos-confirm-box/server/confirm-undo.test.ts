@@ -10,11 +10,7 @@ import test from "node:test";
 import type { ConfirmBoxItem } from "../shared/contract.js";
 import { judgmentTabRows } from "../shared/contract.js";
 import { appendDecision, appendUndo, parsePendingRecords, readConfirmBox } from "./box.js";
-import {
-  answerVaultDecision,
-  readVaultDecisions,
-  reopenVaultDecision,
-} from "./vault-decisions.js";
+import { answerVaultDecision, readVaultDecisions, reopenVaultDecision } from "./vault-decisions.js";
 
 function item(over: Partial<ConfirmBoxItem>): ConfirmBoxItem {
   return {
@@ -56,6 +52,15 @@ test("決定済みは決めた時刻の新しい順に並び、未決定は上�
   assert.deepEqual(ids, ["open", "d-new", "d-mid", "d-old"]);
 });
 
+test("undo より古い ts の decision が後から追記されても復活しない(Python と同じ規則)", () => {
+  const parsed = parsePendingRecords([
+    { t: "decision", key: "k", ts: 10, chosen: "a" },
+    { t: "undo", key: "k", ts: 20 },
+    { t: "decision", key: "k", ts: 15, chosen: "a" },
+  ]);
+  assert.equal(parsed.decidedKeys.has("k"), false);
+});
+
 test("後ろに undo 行が来た key は未決定に戻り、decision 行は読み手に残る", () => {
   const parsed = parsePendingRecords([
     { key: "k", judgment: true, options: [{ id: "a", label: "A" }] },
@@ -81,7 +86,14 @@ test("台帳: 取り消しは追記で、決定の行は消えない。箱の読
     file,
     `${JSON.stringify({ key: "k1", subject: "件名", priority: "normal", judgment: true, options: [{ id: "a", label: "A" }], ts: 5 })}\n`,
   );
-  const decided = { key: "k1", chosen: "a", recommended: null, depth: "list", reason: "", source: "t" };
+  const decided = {
+    key: "k1",
+    chosen: "a",
+    recommended: null,
+    depth: "list",
+    reason: "",
+    source: "t",
+  };
   appendDecision(dir, decided, 1000);
   let items = readConfirmBox(dir).items.filter((i) => i.key === "k1");
   assert.equal(items.length, 1);
@@ -174,7 +186,10 @@ test("戻す対象でない(open の)ノートは書き換えずに断る", () =
   const { env, dir } = vaultEnv();
   const file = path.join(dir, "j-20261118-undo.md");
   fs.writeFileSync(file, NOTE);
-  assert.throws(() => reopenVaultDecision("vault:j-20261118-undo", new Date(), env), /戻す対象ではありません/);
+  assert.throws(
+    () => reopenVaultDecision("vault:j-20261118-undo", new Date(), env),
+    /戻す対象ではありません/,
+  );
   assert.equal(fs.readFileSync(file, "utf8"), NOTE);
 });
 

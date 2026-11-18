@@ -307,6 +307,11 @@ async function readLiveThreads(
   }
 }
 
+function notifyNote(dest: string | null, notified: boolean): string {
+  if (!dest) return "・投函元が分からず知らせていません";
+  return notified ? "・投函元へ知らせました" : "・投函元への知らせは届きませんでした";
+}
+
 export default function contribute(server: PluginServerContext) {
   // 自動出題(モデルを呼ばない)。**最初にハンドラが呼ばれた時点**で始める: プラグインのサーバーは
   // `contribute` の時点では PaseoApi を持たず、行の貼り先(スレ)も画面が開いて読み込まれるまで
@@ -1063,6 +1068,13 @@ export default function contribute(server: PluginServerContext) {
         subject = row.subject;
         dest = row.threadId ?? (row.threadRef?.kind === "paseo_agent" ? row.threadRef.id : null);
       }
+      // 台帳へ先に追記する(通知だけ届いて台帳が決定のまま、を避ける)。通知の結果は notified に載せられないので false で書く
+      appendUndo(dir, {
+        key: input.key,
+        prevChosen: prev || null,
+        notified: false,
+        source: "confirm_box_ui",
+      });
       let notified = false;
       if (dest) {
         notified = await enqueueFromPane({
@@ -1074,13 +1086,10 @@ export default function contribute(server: PluginServerContext) {
             (prev ? ` 取り消した決定: ${prev}` : ""),
         });
       }
-      appendUndo(dir, { key: input.key, prevChosen: prev || null, notified, source: "confirm_box_ui" });
       invalidateCollect();
       return {
         ok: true,
-        message:
-          `戻しました(${input.key})` +
-          (dest ? (notified ? "・投函元へ知らせました" : "・投函元への知らせは届きませんでした") : "・投函元が分からず知らせていません"),
+        message: `戻しました(${input.key})` + notifyNote(dest, notified),
       };
     } catch (error) {
       return { ok: false, message: `戻せません: ${(error as Error).message}` };

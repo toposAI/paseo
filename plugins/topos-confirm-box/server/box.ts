@@ -341,6 +341,29 @@ export interface PendingParseResult {
   problems: number;
 }
 
+/** `decision` / `undo` 行を畳む。undo 以下の ts の decision は復活させない(Python の decisions_in_force と同じ規則)。 */
+function applyDecisionRecord(
+  t: "decision" | "undo",
+  r: Record<string, unknown>,
+  index: number,
+  decidedKeys: Set<string>,
+  decidedAt: Map<string, number>,
+  undoneTs: Map<string, number>,
+): void {
+  const key = normalizeKey(r.key);
+  if (!key) return;
+  const ts = typeof r.ts === "number" && Number.isFinite(r.ts) ? r.ts : 0;
+  if (t === "undo") {
+    decidedKeys.delete(key);
+    decidedAt.delete(key);
+    undoneTs.set(key, Math.max(undoneTs.get(key) ?? 0, ts));
+    return;
+  }
+  if (undoneTs.has(key) && ts <= (undoneTs.get(key) ?? 0)) return;
+  decidedKeys.add(key);
+  decidedAt.set(key, ts || index);
+}
+
 export function parsePendingRecords(
   records: readonly Record<string, unknown>[],
 ): PendingParseResult {
@@ -348,24 +371,16 @@ export function parsePendingRecords(
   const decidedKeys = new Set<string>();
   const decidedAt = new Map<string, number>();
   const overrides = new Map<string, boolean>();
+  // key → 取り消した時刻(ms)。これ以下の ts の decision が後から追記されても復活させない(Python の decisions_in_force と同じ規則)
+  const undoneTs = new Map<string, number>();
   let problems = 0;
 
   records.forEach((r, index) => {
     const t = r.t;
     if (typeof t === "string" && t.length > 0) {
-      if (t === "decision") {
-        const key = normalizeKey(r.key);
-        if (key) {
-          decidedKeys.add(key);
-          decidedAt.set(key, typeof r.ts === "number" && Number.isFinite(r.ts) ? r.ts : index);
-        }
-      } else if (t === "undo") {
-        // 決定の取り消し。追記専用で、決定の行は消さない(ファイル順で後に来た行が勝つ)
-        const key = normalizeKey(r.key);
-        if (key) {
-          decidedKeys.delete(key);
-          decidedAt.delete(key);
-        }
+      if (t === "decision" || t === "undo") {
+        // undo は決定の取り消し。追記専用で、決定の行は消さない(ファイル順で後に来た行が勝つ)
+        applyDecisionRecord(t, r, index, decidedKeys, decidedAt, undoneTs);
       } else if (t === "judgment") {
         // 後から付ける判断印(追記専用)。ファイル順で後に来た行が勝つ(付与は最後に来る想定)
         const key = normalizeKey(r.key);
