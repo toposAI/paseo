@@ -24,6 +24,7 @@ import {
   confirmBoxAckRpc,
   confirmBoxCountRpc,
   confirmBoxDecideRpc,
+  confirmBoxUndoRpc,
   confirmBoxListRpc,
   confirmBoxImageRpc,
   confirmBoxPermitRpc,
@@ -109,7 +110,7 @@ import {
   readReportImage,
   readReportRows,
 } from "./server/reports.js";
-import { appendDecision, readConfirmBox, resolveConfirmBoxDir } from "./server/box.js";
+import { appendDecision, appendUndo, readConfirmBox, resolveConfirmBoxDir } from "./server/box.js";
 import { completedReportUrls } from "./shared/card-report.js";
 import {
   VAULT_KEY_PREFIX,
@@ -119,6 +120,7 @@ import {
   bundleNotifications,
   keepsBoxRow,
   readVaultDecisions,
+  reopenVaultDecision,
   vaultSourceEnabled,
 } from "./server/vault-decisions.js";
 import { isJudgmentCounted } from "./shared/judgment-open.js";
@@ -390,6 +392,8 @@ export default function contribute(server: PluginServerContext) {
         vault.claimedKeys,
         vault.claimedBy,
       ).items;
+      // 決定済みの判断ノート(state approved)。「決定済みも表示」と「戻す」の対象。
+      items = [...items, ...vault.decided];
       const skippedNote = vault.skipped.length
         ? `(読めず${vault.skipped.length}件: ${vault.skipped
             .slice(0, 3)
@@ -1034,6 +1038,52 @@ export default function contribute(server: PluginServerContext) {
       };
     } catch (error) {
       return { ok: false, message: `記録できません: ${(error as Error).message}` };
+    }
+  });
+
+  // 決定を取り消して未決定へ戻す。決定の行・回答原文は消さず、取り消しを追記する。投函元へは受け箱で知らせる。
+  server.handle(confirmBoxUndoRpc, async (input) => {
+    if (!input.key) return { ok: false, message: "key が空です" };
+    try {
+      const dir = resolveConfirmBoxDir();
+      let dest: string | null = null;
+      let prev = "";
+      let subject = input.key;
+      if (input.key.startsWith(VAULT_KEY_PREFIX)) {
+        const was = readVaultDecisions().decided.find((i) => i.key === input.key);
+        if (was) subject = was.subject;
+        const r = reopenVaultDecision(input.key);
+        prev = r.prev;
+        dest = r.threadId ?? r.threads[0] ?? null;
+      } else {
+        const row = readConfirmBox(dir).items.find((i) => i.key === input.key);
+        if (!row || row.state !== "approved") {
+          return { ok: false, message: "この判断は決定済みではありません(すでに戻っています)" };
+        }
+        subject = row.subject;
+        dest = row.threadId ?? (row.threadRef?.kind === "paseo_agent" ? row.threadRef.id : null);
+      }
+      let notified = false;
+      if (dest) {
+        notified = await enqueueFromPane({
+          dest,
+          text:
+            `[確認箱] 決定が取り消されました(ユーザーが押し間違いを戻しました): 「${subject}」(${input.key})。` +
+            "この判断は未決定に戻り、ユーザーが選び直します。すでにこの決定を受けて進めた作業があっても、" +
+            "巻き戻しはしていません(新しい決定が出るまで、その作業は保留にしてください)。" +
+            (prev ? ` 取り消した決定: ${prev}` : ""),
+        });
+      }
+      appendUndo(dir, { key: input.key, prevChosen: prev || null, notified, source: "confirm_box_ui" });
+      invalidateCollect();
+      return {
+        ok: true,
+        message:
+          `戻しました(${input.key})` +
+          (dest ? (notified ? "・投函元へ知らせました" : "・投函元への知らせは届きませんでした") : "・投函元が分からず知らせていません"),
+      };
+    } catch (error) {
+      return { ok: false, message: `戻せません: ${(error as Error).message}` };
     }
   });
 

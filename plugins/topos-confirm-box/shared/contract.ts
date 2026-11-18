@@ -135,6 +135,8 @@ export const ConfirmBoxItemSchema = z.object({
   judgment: z.boolean().default(false),
   /** 中間形式の `key`(決定を書き戻すときの突き合わせ)。無ければ null。 */
   key: z.string().nullable(),
+  /** 決定済み(`approved`)の項目だけ入る、決めた時刻(ms)。決定済みの並び(新しい順)に使う。 */
+  decidedAt: z.number().optional(),
   /** permit のみ: 承認待ちの主体。 */
   agentId: z.string().nullable(),
   workspaceId: z.string().nullable(),
@@ -337,6 +339,18 @@ export const confirmBoxDecideRpc = defineRpc({
   output: z.object({ ok: z.boolean(), message: z.string() }),
 });
 export type ConfirmBoxDecideOutput = z.infer<typeof confirmBoxDecideRpc.output>;
+
+/**
+ * 決定を取り消して未決定の列へ戻す(2026-11-18 ユーザー「落ち間違えたときに戻す手段がない」)。
+ * 台帳には `{"t":"undo","key":…}` を追記する(決定の行は消さない。後の行が勝つ)。
+ * Vault の判断ノートは state を open へ戻す(回答原文の行は残す)。投函元へは受け箱経由で知らせる。
+ */
+export const confirmBoxUndoRpc = defineRpc({
+  name: "topos.confirmbox.undo",
+  input: z.object({ key: z.string() }),
+  output: z.object({ ok: z.boolean(), message: z.string() }),
+});
+export type ConfirmBoxUndoOutput = z.infer<typeof confirmBoxUndoRpc.output>;
 
 // ---------------------------------------------------------------- RPC: 既読/確認(通知・完了まとめ)
 
@@ -774,7 +788,14 @@ export function judgmentTabRows(
       (opts.showDone || isOpenState(i)) &&
       (opts.prio === null || i.priority === opts.prio),
   );
-  return opts.newestFirst ? [...rows].sort((a, b) => b.ts - a.ts) : rows;
+  const ordered = opts.newestFirst ? [...rows].sort((a, b) => b.ts - a.ts) : rows;
+  if (!opts.showDone) return ordered;
+  // 決定済みも出すときは、未決定を上に置き、決定済みは決めた時刻の新しい順(最新が上)に下へ並べる。
+  const open = ordered.filter((i) => i.state !== "approved");
+  const done = ordered
+    .filter((i) => i.state === "approved")
+    .sort((a, b) => (b.decidedAt ?? b.ts) - (a.decidedAt ?? a.ts));
+  return [...open, ...done];
 }
 
 /** 確認箱の中の「判断待ち」の行数=確認箱の open 件数 N。数え方は `countJudgmentCounted`

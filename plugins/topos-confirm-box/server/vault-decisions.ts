@@ -35,6 +35,16 @@ const NOTE_ID = /^j-[0-9A-Za-z][0-9A-Za-z-]*$/;
 const MAX_NOTES = 1000;
 const MAX_BYTES = 256 * 1024;
 const SHOWN_STATES = new Set(["open", "waiting_materials"]);
+/** 決定済みとして「決定済みも表示」に出す状態(却下は superseded + rejected_at)。 */
+const DECIDED_LIMIT = 300;
+
+/** frontmatter の `answered_at`/`rejected_at`(`YYYY-MM-DD HH:MM:SS+09:00` か ISO)を ms へ。読めなければ null。 */
+export function parseDecidedAt(front: Record<string, string>): number | null {
+  const raw = (front.answered_at || front.rejected_at || "").trim();
+  if (!raw) return null;
+  const ms = Date.parse(raw.replace(" ", "T"));
+  return Number.isFinite(ms) ? ms : null;
+}
 
 /** 判断ノートのディレクトリ。バックアップ配下なら throw(読みも書きもしない)。 */
 export function resolveDecisionDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -178,11 +188,15 @@ export function parseDecisionNote(
   const { front, body } = parsed;
   const id = front.id;
   if (!id || !NOTE_ID.test(id)) return null;
-  if (!SHOWN_STATES.has((front.state ?? "").toLowerCase())) return null;
+  const stateName = (front.state ?? "").toLowerCase();
+  // 決定済み(answered / 却下の superseded)も項目にする。state は approved、決めた時刻を decidedAt に載せる。
+  const decided =
+    stateName === "answered" || (stateName === "superseded" && !!front.rejected_at);
+  if (!SHOWN_STATES.has(stateName) && !decided) return null;
   const title = /^#\s+(.+)$/m.exec(body)?.[1].trim() ?? id;
   const background = section(body, "背景");
   const { options, recommended } = parseOptions(section(body, "選択肢と推奨"));
-  const waiting = front.state.toLowerCase() === "waiting_materials";
+  const waiting = stateName === "waiting_materials";
   const materials = front.materials && front.materials !== "null" ? front.materials : "";
   const summaryBase = background.split("\n").find((l) => l.trim()) ?? "";
   const summary = waiting
@@ -212,18 +226,21 @@ export function parseDecisionNote(
     stoppedCount: 0,
     options,
     recommended,
-    state: "new",
+    state: decided ? "approved" : "new",
     urgency: "normal",
     judgment: true,
     key,
     agentId: null,
     workspaceId: null,
     ts: Math.floor(mtimeMs),
+    ...(decided ? { decidedAt: parseDecidedAt(front) ?? Math.floor(mtimeMs) } : {}),
   };
 }
 
 export interface VaultDecisionRead {
   items: ConfirmBoxItem[];
+  /** 決定済み(answered / 却下)のノート。state は approved。決めた時刻の新しい順で上限あり。 */
+  decided: ConfirmBoxItem[];
   /** 画面に出す理由のある失敗(ディレクトリが読めない等)。無ければ null。 */
   error: string | null;
   dir: string;
@@ -326,6 +343,7 @@ export function readVaultDecisions(env: NodeJS.ProcessEnv = process.env): VaultD
     const routing = readRoutingContext(env);
     const heldNotes = readHeldNotes(env);
     const items: ConfirmBoxItem[] = [];
+    const decided: ConfirmBoxItem[] = [];
     const skipped: { name: string; reason: string }[] = [];
     const seen = new Set<string>();
     const claimed = new Set<string>();
@@ -353,6 +371,10 @@ export function readVaultDecisions(env: NodeJS.ProcessEnv = process.env): VaultD
           continue;
         }
         seen.add(item.key ?? "");
+        if (item.state === "approved") {
+          decided.push(item); // 決定済み。claim も材料待ちの数にも入れない(従来どおり)
+          continue;
+        }
         for (const k of claimKeys) claimedBy[k] = item.key ?? "";
         if (/^waiting_materials$/i.test(splitFrontmatter(text)?.front.state ?? "")) {
           waiting += 1;
@@ -364,8 +386,10 @@ export function readVaultDecisions(env: NodeJS.ProcessEnv = process.env): VaultD
         skipped.push({ name, reason: "読めない" });
       }
     }
+    decided.sort((a, b) => (b.decidedAt ?? b.ts) - (a.decidedAt ?? a.ts));
     return {
       items,
+      decided: decided.slice(0, DECIDED_LIMIT),
       error: null,
       dir,
       skipped,
@@ -376,6 +400,7 @@ export function readVaultDecisions(env: NodeJS.ProcessEnv = process.env): VaultD
   } catch (error) {
     return {
       items: [],
+      decided: [],
       error: (error as Error).message,
       dir,
       skipped: [],
@@ -578,6 +603,84 @@ export function answerVaultDecision(
     throw error;
   }
   return file;
+}
+
+/**
+ * 決定済みの判断ノートを open へ戻す(確認箱の「戻す」)。**回答原文の行は消さない**。
+ * state を open にし、`answered_at`/`rejected_at`/`route` は外して `reopened_at` を足す
+ * (answered_at が残ると、回答の子スレ伝達が「答えが入った」と読み続けるため)。履歴と回答原文へ1行ずつ追記する。
+ * 戻す前の選択(`prev`)と、ノートの frontmatter の threads(知らせる先)を返す。
+ */
+export function reopenVaultDecision(
+  key: string,
+  now: Date = new Date(),
+  env: NodeJS.ProcessEnv = process.env,
+): { file: string; prev: string; threadId: string | null; threads: string[] } {
+  if (!key.startsWith(VAULT_KEY_PREFIX)) throw new Error("Vault の判断ノートではありません");
+  const id = key.slice(VAULT_KEY_PREFIX.length);
+  if (!NOTE_ID.test(id)) throw new Error(`判断ノートの id が不正です: ${id}`);
+  const dir = resolveDecisionDir(env);
+  const file = path.join(dir, `${id}.md`);
+  if (path.dirname(path.resolve(file)) !== path.resolve(dir) || isBackupPath(file)) {
+    throw new Error("書き込み先が判断ノートのディレクトリの外です");
+  }
+  if (isBackupPath(fs.realpathSync(dir)) || fs.lstatSync(file).isSymbolicLink()) {
+    throw new Error("書き込み先がバックアップまたはシンボリックリンクです");
+  }
+  const text = fs.readFileSync(file, "utf8");
+  const parsed = splitFrontmatter(text);
+  if (!parsed || parsed.front.id !== id) throw new Error("判断ノートの frontmatter を読めません");
+  const state = parsed.front.state.toLowerCase();
+  if (state !== "answered" && !(state === "superseded" && parsed.front.rejected_at)) {
+    throw new Error(`この判断はすでに ${parsed.front.state} で、戻す対象ではありません`);
+  }
+  const { date, iso } = stamp(now);
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const end = lines.indexOf("---", 1);
+  if (lines[0] !== "---" || end < 0) throw new Error("frontmatter の終端がありません");
+  const fm = lines.slice(1, end).filter((l) => !/^(answered_at|rejected_at|route):/.test(l));
+  const setKey = (k: string, v: string) => {
+    const i = fm.findIndex((l) => l.startsWith(`${k}:`));
+    if (i >= 0) fm[i] = `${k}: ${v}`;
+    else fm.push(`${k}: ${v}`);
+  };
+  setKey("state", "open");
+  setKey("reopened_at", iso);
+  const entry = `- ${JSON.stringify(`${date} (user: 確認箱で決定を戻した)`)}`;
+  const hi = fm.findIndex((l) => l.startsWith("modified_history:"));
+  if (hi < 0) fm.push("modified_history:", entry);
+  else {
+    if (/^modified_history:\s*\[\s*\]\s*$/.test(fm[hi])) fm[hi] = "modified_history:";
+    let at = hi + 1;
+    while (at < fm.length && /^\s*- /.test(fm[at])) at += 1;
+    fm.splice(at, 0, entry);
+  }
+  const rest = lines.slice(end + 1);
+  const hIdx = rest.findIndex((l) => /^##\s+回答原文/.test(l));
+  const undoLine = `- 「${date} (確認箱): 決定を戻しました(未回答に戻る。上の回答の行は記録として残す)」`;
+  if (hIdx < 0) rest.push("", "## 回答原文と日時", undoLine, "");
+  else {
+    let j = hIdx + 1;
+    while (j < rest.length && !/^##\s/.test(rest[j])) j += 1;
+    rest.splice(j, 0, undoLine);
+  }
+  const prev =
+    rest
+      .slice(Math.max(hIdx, 0))
+      .filter((l) => /^-\s*「.*(選択|却下)/.test(l))
+      .pop() ?? "";
+  const out = ["---", ...fm, "---", ...rest].join("\n");
+  const tmp = path.join(dir, `.${id}.md.tmp-${process.pid}`);
+  fs.writeFileSync(tmp, out, { mode: 0o644 });
+  try {
+    const cur = fs.readFileSync(file, "utf8");
+    if (cur !== text) throw new Error("書き込み中にノートが変更されました。もう一度試してください");
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    fs.rmSync(tmp, { force: true });
+    throw error;
+  }
+  return { file, prev, threadId: parseThreadId(text), threads: parseThreads(text) };
 }
 
 /**

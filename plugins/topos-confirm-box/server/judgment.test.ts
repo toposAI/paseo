@@ -204,9 +204,10 @@ test("判断タブの行は「決定済みも表示」と優先度の絞り込�
   const ids = (o: Parameters<typeof judgmentTabRows>[1]) =>
     judgmentTabRows(rows, o).map((r) => r.id);
   assert.deepEqual(ids({ showDone: false, prio: null, newestFirst: true }), ["box:blocking"]);
+  // 未決定が上、決定済みは下(決めた時刻の新しい順。順序は confirm-undo.test.ts で固定)
   assert.deepEqual(ids({ showDone: true, prio: null, newestFirst: false }), [
-    "box:done",
     "box:blocking",
+    "box:done",
   ]);
   assert.deepEqual(ids({ showDone: true, prio: "normal", newestFirst: false }), ["box:done"]);
 });

@@ -36,6 +36,7 @@ import {
   canRejectItem,
   confirmBoxCountRpc,
   confirmBoxDecideRpc,
+  confirmBoxUndoRpc,
   confirmBoxListRpc,
   confirmBoxPermitRpc,
   reportsListRpc,
@@ -171,6 +172,7 @@ export function ConfirmBoxView({
 }) {
   const list = useRpc(confirmBoxListRpc);
   const decide = useRpc(confirmBoxDecideRpc);
+  const undo = useRpc(confirmBoxUndoRpc);
   const permit = useRpc(confirmBoxPermitRpc);
   const [data, setData] = useState<ConfirmBoxListOutput | null>(() => getCachedList(hostId));
   // 前回表示を出している間は false。取り直しが1度成功するまで、決定・完了・回答の書き込みを止める
@@ -189,7 +191,8 @@ export function ConfirmBoxView({
   const counts = useBadgeCounts();
   // 画面に出す項目。受け取り済みで畳んだものは除く(サーバーの一覧が追いつくまで)。
   const items = useMemo(
-    () => (data?.items ?? []).filter((v) => !fadedOut.includes(v.id)),
+    // 決定済み(approved)は畳み印で隠さない(「決定済みも表示」で並べる。畳み印は決定直後のつなぎだけ)。
+    () => (data?.items ?? []).filter((v) => v.state === "approved" || !fadedOut.includes(v.id)),
     [data, fadedOut],
   );
   const [prio, setPrio] = useState<string>("all");
@@ -691,6 +694,33 @@ export function ConfirmBoxView({
     }, ACK_VISIBLE_MS);
   }, []);
 
+  // 決定済みカードを未決定へ戻す(「戻す」。誤押し防止の確かめはカード側で済んでいる)。
+  const undoDecision = useCallback(
+    async (item: ConfirmBoxItem) => {
+      if (!item.key) return;
+      try {
+        const r = await undo({ key: item.key });
+        setNotice(r.message);
+        if (r.ok === false) return;
+        // 決めたときに立てた畳み印・受け取り表示・二重押し抑止を外し、選び直せるようにする
+        ackedRef.current.delete(item.id);
+        setFadedOut((cur) => cur.filter((id) => id !== item.id));
+        setAcks((cur) => {
+          if (!(item.id in cur)) return cur;
+          const next = { ...cur };
+          delete next[item.id];
+          return next;
+        });
+      } catch (e) {
+        setNotice(`戻せませんでした(${e instanceof Error ? e.message : String(e)})`);
+        return;
+      }
+      void reload();
+      notifyBoxChanged();
+    },
+    [undo, reload],
+  );
+
   const choose = useCallback(
     async (item: ConfirmBoxItem, optionId: string) => {
       if (!freshRef.current) {
@@ -1122,6 +1152,7 @@ export function ConfirmBoxView({
                     onAnswer={answer}
                     onReject={reject}
                     onComplete={complete}
+                    onUndo={undoDecision}
                     ack={acks[item.id]}
                     agentId={threadAgentId(item)}
                     paneColors={c}
@@ -1919,6 +1950,7 @@ function ItemCard({
   onAnswer,
   onReject,
   onComplete,
+  onUndo,
   ack,
   agentId,
   paneColors,
@@ -1943,6 +1975,8 @@ function ItemCard({
   onReject: (item: ConfirmBoxItem) => void;
   /** カードを完了にして閉じる(「完了」ボタン。画像コメントでは閉じない)。 */
   onComplete: (item: ConfirmBoxItem) => void;
+  /** 決定済みカードを未決定へ戻す(「戻す」ボタン。1回目は確かめ表示、2回目で実行)。 */
+  onUndo: (item: ConfirmBoxItem) => Promise<void>;
   /** 投函元スレの agent ID。画像のコメントを送る相手を決めるのに使う(無ければ null)。 */
   agentId: string | null;
   /** テーマ色(会話部品に渡す)。 */
@@ -1956,6 +1990,21 @@ function ItemCard({
   onOpenReport: (item: ConfirmBoxItem) => void;
 }) {
   const [bgOpen, setBgOpen] = useState(false);
+  // 「戻す」は1回押しで実行しない。1回目で確かめ表示にし、4秒以内にもう一度押したときだけ実行する。
+  const [undoArmed, setUndoArmed] = useState(false);
+  useEffect(() => {
+    if (!undoArmed) return undefined;
+    const t = setTimeout(() => setUndoArmed(false), 4000);
+    return () => clearTimeout(t);
+  }, [undoArmed]);
+  const undoPress = useCallback(() => {
+    if (!undoArmed) {
+      setUndoArmed(true);
+      return;
+    }
+    setUndoArmed(false);
+    void onUndo(item);
+  }, [undoArmed, onUndo, item]);
   // 送信中・受け取り済みの間だけ押せなくする。失敗表示のあとは押し直せるよう戻す
   // (「送れませんでした・もう一度」と言いながら押せない、を防ぐ)。判定は shared 側に切り出して単体テストで固定。
   const busy = optionDisabledByAck(ack);
@@ -2135,7 +2184,7 @@ function ItemCard({
             />
           </View>
         )}
-        {questions.length > 0 ? (
+        {item.state === "approved" ? null : questions.length > 0 ? (
           <QuestionAnswer
             questions={questions}
             colors={colors}
@@ -2174,7 +2223,19 @@ function ItemCard({
             {/* 絵文字(💬)は色を揃えられず灰色に見え、行の高さもずれる。背景と同じ ▶/▼ に揃える。 */}
             <Text style={styles.footText}>{paneOpen ? "▼ 会話" : "▶ 会話"}</Text>
           </Pressable>
-          {item.key ? (
+          {item.key && item.state === "approved" ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="この決定を取り消して未決定に戻す"
+              testID="card-undo"
+              disabled={busy}
+              style={footBtnStyle}
+              onPress={undoPress}
+            >
+              <Text style={styles.footText}>{undoArmed ? "もう一度押すと戻します" : "↩ 戻す"}</Text>
+            </Pressable>
+          ) : null}
+          {item.key && item.state !== "approved" ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="このカードを完了にして閉じる(数秒は元に戻せる)"
@@ -2185,7 +2246,7 @@ function ItemCard({
               <Text style={styles.footText}>✓ 完了</Text>
             </Pressable>
           ) : null}
-          {canRejectItem(item) ? (
+          {canRejectItem(item) && item.state !== "approved" ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="この判断を却下する(コメント不要・数秒は元に戻せる)"

@@ -333,6 +333,8 @@ function imagesField(
 export interface PendingParseResult {
   items: ConfirmBoxItem[];
   decidedKeys: Set<string>;
+  /** 決定済み key → 決めた時刻(ms)。`t:"undo"` が後に来た key は decidedKeys にも入らない。 */
+  decidedAt: Map<string, number>;
   /** key → 判断印。`t:"judgment"` の行(バックフィルの追記)を key で畳んだもの。
    * **箱に同じ key が無い行にだけ**効かせる(`mergeBoxAndPending` を参照)。 */
   overrides: Map<string, boolean>;
@@ -344,6 +346,7 @@ export function parsePendingRecords(
 ): PendingParseResult {
   const items: ConfirmBoxItem[] = [];
   const decidedKeys = new Set<string>();
+  const decidedAt = new Map<string, number>();
   const overrides = new Map<string, boolean>();
   let problems = 0;
 
@@ -352,7 +355,17 @@ export function parsePendingRecords(
     if (typeof t === "string" && t.length > 0) {
       if (t === "decision") {
         const key = normalizeKey(r.key);
-        if (key) decidedKeys.add(key);
+        if (key) {
+          decidedKeys.add(key);
+          decidedAt.set(key, typeof r.ts === "number" && Number.isFinite(r.ts) ? r.ts : index);
+        }
+      } else if (t === "undo") {
+        // 決定の取り消し。追記専用で、決定の行は消さない(ファイル順で後に来た行が勝つ)
+        const key = normalizeKey(r.key);
+        if (key) {
+          decidedKeys.delete(key);
+          decidedAt.delete(key);
+        }
       } else if (t === "judgment") {
         // 後から付ける判断印(追記専用)。ファイル順で後に来た行が勝つ(付与は最後に来る想定)
         const key = normalizeKey(r.key);
@@ -393,7 +406,7 @@ export function parsePendingRecords(
     });
   });
 
-  return { items, decidedKeys, overrides, problems };
+  return { items, decidedKeys, decidedAt, overrides, problems };
 }
 
 // ---------------------------------------------------------------- 統合
@@ -612,6 +625,7 @@ export function readConfirmBox(dir: string = resolveConfirmBoxDir()): ReadConfir
   let pendingOk = true;
   // 決定済み key(中間形式の決定行 + 箱側の項目を外すのに使う)。
   let decidedKeys = new Set<string>();
+  let decidedAt = new Map<string, number>();
   const pendingPath = path.join(dir, PENDING_FILE);
   if (!fs.existsSync(pendingPath)) {
     pendingDetail = `${PENDING_FILE} なし`;
@@ -621,10 +635,16 @@ export function readConfirmBox(dir: string = resolveConfirmBoxDir()): ReadConfir
       const parsed = parsePendingRecords(parseJsonl(fs.readFileSync(pendingPath, "utf8")));
       pendingOverrides = parsed.overrides;
       decidedKeys = parsed.decidedKeys;
-      // 決定済みの key を外す(投函側が箱へ流す前でも、決めたものが残らないように)
-      pendingItems = parsed.items.filter((i) => !(i.key && parsed.decidedKeys.has(i.key)));
+      decidedAt = parsed.decidedAt;
+      // 決定済みの key は state を approved にして残す(未決定の列には出ない。「決定済みも表示」で
+      // 決めた時刻の新しい順に並び、「戻す」で未決定へ戻せる。2026-11-18)
+      pendingItems = parsed.items.map((i) =>
+        i.key && parsed.decidedKeys.has(i.key)
+          ? { ...i, state: "approved" as const, decidedAt: parsed.decidedAt.get(i.key) }
+          : i,
+      );
       pendingDetail =
-        `${PENDING_FILE}(決定済み ${parsed.decidedKeys.size} 件を除外` +
+        `${PENDING_FILE}(決定済み ${parsed.decidedKeys.size} 件は approved で保持` +
         (parsed.problems > 0 ? `・key 無し ${parsed.problems} 件を除外` : "") +
         ")";
     } catch (error) {
@@ -636,7 +656,9 @@ export function readConfirmBox(dir: string = resolveConfirmBoxDir()): ReadConfir
   // approved のまま残る(2026-11-09 レビュー指摘)。差し替えで対応する。
   for (let i = 0; i < boxItems.length; i += 1) {
     const item = boxItems[i];
-    if (item.key && decidedKeys.has(item.key)) boxItems[i] = { ...item, state: "approved" };
+    if (item.key && decidedKeys.has(item.key)) {
+      boxItems[i] = { ...item, state: "approved", decidedAt: decidedAt.get(item.key) };
+    }
   }
 
   sources.push({
@@ -699,6 +721,33 @@ export function appendDecision(
     decided_by: "user",
     reason: decision.reason,
     source: decision.source,
+  };
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const fd = fs.openSync(path.join(dir, PENDING_FILE), "a");
+  try {
+    fs.writeSync(fd, `${JSON.stringify(record)}\n`);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * `{"t":"undo",...}` を `pending_user_decisions.jsonl` へ追記する(決定の取り消し)。
+ * **決定の行は消さない**。読み手は後に来た行を勝ちとする(`parsePendingRecords`)。
+ */
+export function appendUndo(
+  dir: string,
+  undo: { key: string; prevChosen: string | null; notified: boolean; source: string },
+  now: number = Date.now(),
+): void {
+  const record = {
+    t: "undo",
+    key: undo.key,
+    ts: now,
+    prev_chosen: undo.prevChosen,
+    undone_by: "user",
+    notified: undo.notified,
+    source: undo.source,
   };
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const fd = fs.openSync(path.join(dir, PENDING_FILE), "a");
