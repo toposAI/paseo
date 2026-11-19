@@ -31,8 +31,6 @@ export function useCardImageComments(
   const flushingRef = useRef(false);
   const [flushing, setFlushing] = useState(false);
   const [flushFailed, setFlushFailed] = useState(false);
-  /** 送り終えた画像の番号(画像の下に「送りました」を出し続ける)。 */
-  const [sentIdx, setSentIdx] = useState<number[]>([]);
   /** 保存分を1通にまとめて送る。保存が無ければ何も送らず true。送れなければ false(保存は残す)。 */
   const flush = useCallback(async (): Promise<boolean> => {
     if (!enabled) return true;
@@ -53,10 +51,8 @@ export function useCardImageComments(
       setFlushing(false);
     }
     setFlushFailed(!sent);
-    if (sent && all.length > 0)
-      setSentIdx((cur) => [...new Set([...cur, ...all.map((c) => c.index)])]);
     return sent;
-  }, [enabled, refresh, clearSent, sendRef, item, all]);
+  }, [enabled, refresh, clearSent, sendRef, item]);
   const at = zoom ?? 0;
   const send = useCallback(
     async (text: string) => {
@@ -73,5 +69,5 @@ export function useCardImageComments(
     }),
     [all, at, save],
   );
-  return { comments, flush, drop, flushing, flushFailed, send, savedAt, sentIdx };
+  return { comments, flush, drop, flushing, flushFailed, send, savedAt };
 }

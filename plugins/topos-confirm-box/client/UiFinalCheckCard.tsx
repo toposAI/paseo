@@ -21,7 +21,7 @@ import type { ConfirmBoxItem } from "../shared/contract.js";
 import { shotLabel, UFC_OK_ID } from "../shared/ui-final-check.js";
 import { ufcStatus } from "../shared/ufc-flow.js";
 import type { UfcCounts, UfcFlow, UfcStatus } from "../shared/ufc-flow.js";
-import { doneLabel, IMAGE_COMMENT_SENT_NOTE } from "../shared/done-label.js";
+import { doneLabel } from "../shared/done-label.js";
 import { CardChatPane } from "./CardChatPane.js";
 import type { PaneColors } from "./CardChatPane.js";
 import { ImageCommentDock } from "./ImageCommentDock.js";
@@ -151,10 +151,7 @@ function CardShots({
   mutedStyle,
   savedStyle,
   commented,
-  sent,
 }: {
-  /** この画像のコメントを投函元へ送った後か(画像の下に常時出す)。 */
-  sent: boolean;
   /** この画像にコメントを保存済みか(カードの画像の下に印を出す)。 */
   commented: boolean;
   item: ConfirmBoxItem;
@@ -175,7 +172,6 @@ function CardShots({
         <CardShot source={source} index={shown} label={caption} onZoom={onZoom} />
         {captionToShow(caption, item.subject) ? <Text style={mutedStyle}>{caption}</Text> : null}
         {commented ? <Text style={savedStyle}>✓ この画像のコメントは保存済み</Text> : null}
-        {sent && !commented ? <Text style={savedStyle}>{IMAGE_COMMENT_SENT_NOTE}</Text> : null}
       </View>
     </ShotCarousel>
   );
@@ -390,9 +386,6 @@ export function UiFinalCheckCard({
   const [flushing, setFlushing] = useState(false);
   const flushingRef = useRef(false);
   const [flushFailed, setFlushFailed] = useState(false);
-  // 送り終えた画像の番号(画像の下に「送りました」を出し続ける)。
-  const [sentIdx, setSentIdx] = useState<number[]>([]);
-  const savedIdx = comments.saved.map((c) => c.index);
   // 1画像=1カード(2026-11-06 ユーザー指示)。完成版/変更前で絞らず、そのカードの画像を全部出す。
   // 畳んだカードは画像を出さないので取りに行かない(開いたときに取る)。
   const sources = useItemImageSources(item, showsImages(flow.current, item));
@@ -420,10 +413,8 @@ export function UiFinalCheckCard({
     }
     // 送れなかったら保存は残す(もう一度ボタンを押せば送り直せる)。
     setFlushFailed(!sent);
-    if (sent && savedIdx.length > 0) setSentIdx((cur) => [...new Set([...cur, ...savedIdx])]);
     return sent;
-    // oxlint-disable-next-line eslint-plugin-react-hooks/exhaustive-deps
-  }, [item, refresh, clearSent, comments.saved]);
+  }, [item, refresh, clearSent]);
   const ok = useCallback(async () => {
     if (okRef.current) return;
     okRef.current = true;
@@ -596,7 +587,6 @@ export function UiFinalCheckCard({
               mutedStyle={styles.muted}
               savedStyle={styles.savedNote}
               commented={comments.saved.some((c) => c.index === shown)}
-              sent={sentIdx.includes(shown)}
             />
             {fixes.length > 0 ? (
               <View style={bullets}>

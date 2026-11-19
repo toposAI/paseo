@@ -78,7 +78,7 @@ import { ReportsView } from "./ReportsView.js";
 import { NotificationsView } from "./NotificationsView.js";
 import { BellIcon, BugIcon, InboxIcon, ListIcon, ReportIcon } from "./Icons.js";
 import { ChatDock, PRIORITY_CHAT_AGENT_ID } from "./ChatDock.js";
-import { doneLabel, IMAGE_COMMENT_SENT_NOTE } from "../shared/done-label.js";
+import { doneLabel } from "../shared/done-label.js";
 import { CardChatPane } from "./CardChatPane.js";
 import type { PaneColors } from "./CardChatPane.js";
 import { openThreadInPane } from "./open-pane-thread.js";
@@ -2148,9 +2148,6 @@ function ItemCard({
               {shownCaption ? <Text style={styles.muted}>{shownCaption}</Text> : null}
               {imgComments.saved.some((c) => c.index === shown) ? (
                 <Text style={styles.savedNote}>✓ この画像のコメントは保存済み</Text>
-              ) : null}
-              {imgc.sentIdx.includes(shown) && !imgComments.saved.some((c) => c.index === shown) ? (
-                <Text style={styles.savedNote}>{IMAGE_COMMENT_SENT_NOTE}</Text>
               ) : null}
             </View>
           </ShotCarousel>

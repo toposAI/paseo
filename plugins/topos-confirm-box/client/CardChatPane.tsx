@@ -32,7 +32,6 @@
  *   (判定はペインに今開いている相手1本だけなので、`server/thread-liveness.ts` のように全件を辿らない)。
  * 引けなかったときは**印を付けない**(不明を「閉じています」と言い換えない)。
  */
-import { IMAGE_COMMENT_SENT_NOTE } from "../shared/done-label.js";
 import { sendErrorNotice } from "../shared/send-error.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -988,7 +987,7 @@ export function CardChatPane({
               ? "送りました(まとめて届きます)"
               : "送りました(投函元へはまとめて届きます)";
         }
-        setNotice(imageComment ? IMAGE_COMMENT_SENT_NOTE : sentNotice);
+        setNotice(sentNotice);
         ok = true;
         sentOnce.current = true;
         if (imageComment && askedId && item) {
