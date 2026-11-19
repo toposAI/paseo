@@ -78,6 +78,7 @@ import { ReportsView } from "./ReportsView.js";
 import { NotificationsView } from "./NotificationsView.js";
 import { BellIcon, BugIcon, InboxIcon, ListIcon, ReportIcon } from "./Icons.js";
 import { ChatDock, PRIORITY_CHAT_AGENT_ID } from "./ChatDock.js";
+import { doneLabel, IMAGE_COMMENT_SENT_NOTE } from "../shared/done-label.js";
 import { CardChatPane } from "./CardChatPane.js";
 import type { PaneColors } from "./CardChatPane.js";
 import { openThreadInPane } from "./open-pane-thread.js";
@@ -2148,6 +2149,9 @@ function ItemCard({
               {imgComments.saved.some((c) => c.index === shown) ? (
                 <Text style={styles.savedNote}>✓ この画像のコメントは保存済み</Text>
               ) : null}
+              {imgc.sentIdx.includes(shown) && !imgComments.saved.some((c) => c.index === shown) ? (
+                <Text style={styles.savedNote}>{IMAGE_COMMENT_SENT_NOTE}</Text>
+              ) : null}
             </View>
           </ShotCarousel>
         ) : null}
@@ -2184,7 +2188,7 @@ function ItemCard({
             />
           </View>
         )}
-        {item.state === "approved" ? null : questions.length > 0 ? (
+        {item.state !== "approved" && questions.length > 0 ? (
           <QuestionAnswer
             questions={questions}
             colors={colors}
@@ -2192,14 +2196,15 @@ function ItemCard({
             onAnswer={answer}
             onDeny={deny}
           />
-        ) : (
+        ) : null}
+        {item.state !== "approved" && questions.length === 0 ? (
           <PlainOptions
             item={item}
             styles={styles}
             disabled={busy || imgc.flushing}
             onChoose={chooseFlushed}
           />
-        )}
+        ) : null}
         {open && questions.length === 0 ? (
           <Text style={styles.text}>{joinTitleWords(item.summary)}</Text>
         ) : null}
@@ -2243,7 +2248,7 @@ function ItemCard({
               style={footBtnStyle}
               onPress={completePress}
             >
-              <Text style={styles.footText}>✓ 完了</Text>
+              <Text style={styles.footText}>{doneLabel(imgComments.saved.length, "✓ ")}</Text>
             </Pressable>
           ) : null}
           {canRejectItem(item) && item.state !== "approved" ? (
