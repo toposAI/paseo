@@ -1,10 +1,9 @@
 /**
- * バッジの件数の回帰ガード。サイドバー(下部バー)は **窓口Aがいま出せる件数**(`presentable`)を
- * そのまま出し、open 総数 N や permit を足さない(2026-10-27: バッジが N より大きく出ることがあった。
- * 実測 バッジ11 対 N=10 / 2026-10-28 ユーザー「そしたらバッジださないでよ」で窓口の答えへ切替)。
- * 確認箱の中の「判断待ち」の行数は従来どおり N。数え方の SSOT は `shared/judgment-open.ts` の
- * `countJudgmentCounted`。N の対象は判断窓口(`judgment_window.py` の `counts.open` = Vault 判断ノートの
- * open)に Paseo の承認待ち(permit)を足したもの。
+ * 判断タブのバッジの回帰ガード。**バッジ = 一覧に出るカードの数**。
+ * 数える側(件数 RPC の `open`)も並べる側(`judgmentTabRows`)も `judgmentBadgeRows` を通す
+ * (2026-11-21 ユーザー「バッジ1つだけど、中見ると4件」。以前は数える側だけ
+ * `countJudgmentCounted` = 窓口Aの N で、Vault ノート + permit だけを数えていた)。
+ * 窓口Aがいま出せる件数(`presentable`)と総数(`presentableTotal`)は確認箱の中の内訳行にだけ出す。
  * 描画の実体は React Native なので `node --test` では動かせない。代わりに**ソースの形**を機械的に検査する
  * (`sidebar-trailing-badge.test.ts` と同じ方式)。
  */
@@ -81,8 +80,12 @@ test("N は Vault ノート由来と permit の new だけ。既読・承認済�
   ];
   assert.equal(items.filter(isJudgmentCounted).length, 3);
   assert.equal(countJudgmentCounted(items), 3);
-  // 確認箱の中の「判断待ち」の行数(countOpen)。サイドバーのバッジは窓口の答え(presentable)で別物
+  // 確認箱のバッジ(countOpen)は一覧の行数。中身の無い箱行(stale)は並ばないので数えない
   assert.equal(countOpen(items), 3);
+  assert.equal(
+    judgmentTabRows(items, { showDone: false, prio: null, newestFirst: false }).length,
+    countOpen(items),
+  );
 });
 
 test("数える対象は必ず判断タブの行にも出る(数える対象 ⊆ 行)", () => {
@@ -105,7 +108,7 @@ test("数える対象は必ず判断タブの行にも出る(数える対象 ⊆
 test("旧形式(印なしの選択肢つき)は showDone が false でも legacy=true なら判断タブに出る", () => {
   // 2026-10-27 の 1巡目レビューで見つかった退行(既定の絞り込みに判断印の条件を掛けていた)の回帰ガード
   const items = [
-    item({ id: "judgment" }),
+    item({ id: "judgment", summary: "本文" }),
     item({ id: "legacy", judgment: false, options: [{ id: "a", label: "x" }] }),
     item({ id: "legacy-read", judgment: false, options: [{ id: "a", label: "x" }], state: "read" }),
   ];
@@ -152,18 +155,16 @@ a 維持 / b 取り消す
   assert.equal(countJudgmentCounted(r.items), 2, "材料待ちは出さないのでバッジにも乗らない");
 });
 
-test("実データの形: 残った箱の判断行が2件あっても N はノートの open(10)と同じ", () => {
+test("実データの形: 中身の無い残った箱行は一覧にもバッジにも出さない", () => {
   const items = [
     ...Array.from({ length: 10 }, (_, k) => vaultItem(`j-${k}`)),
     item({ id: "b4ec64f814d1477d", key: "inbox-monitor-parallel-count-merge-blocked-20261025" }),
     item({ id: "0d6672bfb083419e", key: "coord-j-6b02455-20261025" }),
   ];
-  assert.equal(countOpen(items), 10);
-  // 判断タブは残った箱行も出す(隠すと画面から判断が消えるため。N ≤ 行数)
-  assert.equal(
-    judgmentTabRows(items, { showDone: false, prio: null, newestFirst: false }).length,
-    12,
-  );
+  const rows = judgmentTabRows(items, { showDone: false, prio: null, newestFirst: false });
+  // 残った箱行は本文も選択肢も無いので並べない。バッジも同じ10件。
+  assert.equal(rows.length, 10);
+  assert.equal(countOpen(items), rows.length);
 });
 
 test("箱の行に vault: 形の key が付いていても二重に数えない(出所で判定する)", () => {
@@ -182,19 +183,21 @@ test("Vault 読み取りを止めた(TOPOS_CONFIRM_BOX_VAULT_SOURCE=0)ときは�
   assert.equal(countJudgmentCounted(items), 1);
 });
 
-test("確認箱の中のバッジ(サーバー)と下部バー(クライアント)は `countJudgmentCounted` の1本を使う", () => {
-  // サーバー: 件数 RPC の open は isJudgmentCounted で絞る(`state !== "approved"` を復活させない)
-  assert.match(
-    serverSource,
-    /import \{ isJudgmentCounted \} from "\.\/shared\/judgment-open\.js";/,
-  );
-  assert.match(serverSource, /const open = items\.filter\(isJudgmentCounted\);/);
-  assert.doesNotMatch(serverSource, /i\.state !== "approved"/);
+test("確認箱のバッジ(サーバー)と一覧(クライアント)は `judgmentBadgeRows` の1本を使う", () => {
+  // サーバー: 件数 RPC の open は判断タブの既定の一覧と同じ関数で数える。
+  assert.match(serverSource, /judgmentBadgeRows,/);
+  assert.match(serverSource, /const open = judgmentBadgeRows\(items\);/);
   assert.doesNotMatch(
     serverSource,
-    /items\.filter\(isJudgmentOpen\)/,
-    "N を判断タブの全行で数えない",
+    /items\.filter\(isJudgmentCounted\)/,
+    "バッジを窓口の N で数えない(一覧と食い違う)",
   );
+  assert.doesNotMatch(
+    serverSource,
+    /open\.length - awaitingReply/,
+    "返事待ちをバッジから引かない(一覧には出ている)",
+  );
+  assert.match(serverSource, /^\s+open: open\.length,$/m, "返り値の open は一覧の行数");
 
   // サーバー: Vault を読めない/読まない設定のときは openKnown=false(数字の 0 を出さない)
   assert.match(
@@ -203,35 +206,26 @@ test("確認箱の中のバッジ(サーバー)と下部バー(クライアン�
   );
   assert.match(serverSource, /^\s+openKnown,$/m, "件数 RPC の返り値に openKnown を入れる");
 
-  // クライアント: 下部バーの `useJudgmentBadge` は件数 RPC の **presentable**(窓口Aがいま出せる件数)を
-  // 書き換えずに出す。open 総数を出すと、窓口が出さない件まで数えて食い違う(2026-10-28 ユーザー指摘)
+  // クライアント: 下部バーは件数 RPC の open(=一覧の行数)をそのまま出す。
   const start = clientSource.indexOf("function useJudgmentBadge(");
   assert.ok(start >= 0, "useJudgmentBadge がある");
   const body = clientSource.slice(start, clientSource.indexOf("\n}\n", start));
-  assert.match(
+  assert.match(body, /setN\(r\.open\)/, "下部バーは一覧と同じ open を出す");
+  assert.match(body, /setUnknown\(!r\.openKnown\)/, "数えられないときは不明の印を出す(0件と区別)");
+  assert.doesNotMatch(
     body,
-    /setN\(r\.presentable \?\? undefined\)/,
-    "下部バーは件数 RPC の presentable をそのまま出す",
+    /setN\(r\.presentable|setTotal\(/,
+    "窓口Aの presentable / presentableTotal をバッジに出さない",
   );
-  assert.match(
-    body,
-    /setUnknown\(r\.presentable === null\)/,
-    "数えられないときは不明の印を出す(0件と区別)",
-  );
-  assert.match(
-    body,
-    /setTotal\(r\.presentableTotal \?\? undefined\)/,
-    "総数は件数 RPC の presentableTotal(Python の total)をそのまま出す",
-  );
-  assert.doesNotMatch(body, /r\.permits/, "permit を足さない(窓口の答えを書き換えない)");
-  assert.doesNotMatch(body, /commit/, "押下でも件を先取りしない(窓口Aの台帳を書かない)");
-  assert.doesNotMatch(body, /r\.open/, "open 総数をバッジに出さない");
-  assert.doesNotMatch(body, /\.filter\(/, "下部バーで独自に絞り込まない(判定は判断窓口の1か所)");
+  assert.doesNotMatch(body, /\.filter\(/, "下部バーで独自に絞り込まない");
 
-  // サーバー: バッジの数字は判断窓口の Python の答えをそのまま返す(分岐の表は presentable-count.test.ts)。
-  // `open` の空で 0 を確定しない(窓口の候補と TS 側の集合は条件が違いうる。出口レビュー2巡目 指摘1)
+  // クライアント: 判断タブのバッジは**画面に出ている行数**。RPC の数をそのまま出さない。
+  const viewSource = fs.readFileSync(join(pluginDir, "client/ConfirmBoxView.tsx"), "utf8");
+  assert.match(viewSource, /items: visible\.length/, "タブのバッジは表示中の行数");
+  assert.match(viewSource, /counts=\{shownCounts\}/, "タブ・ヘッダにその数を渡す");
+
+  // サーバー: 内訳用の presentable は残す(バッジには使わない)。
   assert.match(serverSource, /computeBadge\(\s*vaultSourceEnabled\(\),\s*badgeCounter,?\s*\)/);
-  assert.doesNotMatch(serverSource, /!open\.length/, "TS 側の集合で 0 を確定しない");
   // 押下で台帳を書かない(件を先取りしない。2026-10-29)。`--commit` の引数の形だけを見る
   assert.doesNotMatch(serverSource, /["']--commit["']/);
   assert.doesNotMatch(clientSource, /commit:\s*true/);

@@ -10,7 +10,7 @@
  */
 import { z } from "zod";
 import { defineRpc } from "@getpaseo/plugin";
-import { countJudgmentCounted, isOpenState } from "./judgment-open.js";
+import { isOpenState } from "./judgment-open.js";
 
 // ---------------------------------------------------------------- 語彙(SSOTは store.ts)
 
@@ -751,9 +751,23 @@ export function rejectComment(text: string): string | null {
   return t ? t : null;
 }
 
+/**
+ * カードとして中身があるか。**箱(`kind: "box"`)の判断印つき**で、本文(まとめ・背景)も
+ * 選択肢・質問・画像も無い行は判断タブに並べない(2026-11-21 ユーザー「バッジ1つだけど、中見ると4件」)。
+ * 中身の無い行は数える側にも並べる側にも出さず、通知として拾える出所なら通知タブへ回す。
+ * permit と Vault ノート由来(`kind: "pending"`)は中身の有無に関わらず判断として扱う
+ * (permit は拒否ボタンが本体、ノートは本文を Vault 側が持つ)。
+ */
+export function hasCardContent(item: ConfirmBoxItem): boolean {
+  if (item.kind !== "box") return true;
+  if (item.options.length > 0 || (item.questions?.length ?? 0) > 0) return true;
+  if (item.summary.trim() !== "" || item.background.trim() !== "") return true;
+  return (item.images?.length ?? 0) > 0;
+}
+
 export function isJudgmentItem(item: ConfirmBoxItem): boolean {
   if (item.kind === "permit") return true;
-  return item.judgment === true;
+  return item.judgment === true && hasCardContent(item);
 }
 
 /**
@@ -798,12 +812,32 @@ export function judgmentTabRows(
   return [...open, ...done];
 }
 
-/** 確認箱の中の「判断待ち」の行数=確認箱の open 件数 N。数え方は `countJudgmentCounted`
- * (判断窓口の counts.open の対象である Vault ノートの open + Paseo の承認待ち)。
- * **サイドバー下部のバッジはこの数を使わない**(窓口Aがいま出せる件数=件数 RPC の `presentable`。
- * 2026-10-28 ユーザー「そしたらバッジださないでよ」)。 */
+/**
+ * バッジと一覧が同じ数になるための行。**判断タブの既定の絞り込みと同じ関数**を通す
+ * (2026-11-21 ユーザー「バッジ1つだけど、中見ると4件」。数える側と並べる側を別々に書いたのが原因)。
+ * 既定 (決定済みを出さない・優先度で絞らない・旧形式を出さない) の一覧そのもの。
+ */
+export function judgmentBadgeRows(items: readonly ConfirmBoxItem[]): ConfirmBoxItem[] {
+  return judgmentTabRows(items, {
+    showDone: false,
+    prio: null,
+    newestFirst: false,
+    legacy: false,
+  });
+}
+
+/** 確認箱のバッジの数 = 判断タブの既定の一覧に出るカードの数。 */
+export function judgmentBadgeCount(items: readonly ConfirmBoxItem[]): number {
+  return judgmentBadgeRows(items).length;
+}
+
+/**
+ * 確認箱の open 件数。**バッジと同じ** `judgmentBadgeCount` を返す(旧: 判断窓口の N)。
+ * 一覧の行数と食い違わせないため、数える側はこの1本だけを使う。
+ * 判断窓口がいま出せる件数(N)は `countJudgmentCounted`(`shared/judgment-open.ts`)で別に持つ。
+ */
 export function countOpen(items: readonly ConfirmBoxItem[]): number {
-  return countJudgmentCounted(items);
+  return judgmentBadgeCount(items);
 }
 
 /** 子スレの完了まとめを投函する側の source(書き手は `child_thread_registry.py` の `SOURCE`)。 */

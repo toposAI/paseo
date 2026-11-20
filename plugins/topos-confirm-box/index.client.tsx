@@ -49,7 +49,6 @@ import {
   BOX_TAB_SCREEN_ID,
   bugBadgeCount,
   footerTitle,
-  judgmentBadgeLabel,
   type FooterTabId,
 } from "./shared/footer-tabs";
 
@@ -128,29 +127,25 @@ function CountBadge({
  */
 function useJudgmentBadge(): {
   n: number | undefined;
-  total: number | undefined;
   unknown: boolean;
 } {
   const count = useRpc(confirmBoxCountRpc);
   const signalTimes = useRpc(boxSignalRpc);
   const [n, setN] = useState<number | undefined>(undefined);
-  // 「/ 総数」の総数(確認箱の open 総数。Python の badge-count の total)。不明は undefined
-  const [total, setTotal] = useState<number | undefined>(undefined);
   const [unknown, setUnknown] = useState(false);
   useEffect(() => {
     let alive = true;
     // 一時的な失敗では前回の件数を残す(バッジが消えると「未確認が無くなった」と読めるため)。
-    // 数字は **窓口Aがいま出せる件数**(`presentable`)。判定は判断窓口の Python 1か所だけで、
-    // ここでは数え直さない(確認箱の open 総数を出すと、窓口が出さない件まで数えて「バッジ2件なのに
-    // 窓口Aは出せるものがない」が起きた。2026-10-28 ユーザー「そしたらバッジださないでよ」)。
-    // 0 のときは `CountBadge` が何も出さない。null(数えられない)は「!」で 0 件と区別する。
+    // 数字は確認箱の判断タブに**並ぶカードの数**(件数 RPC の `open`。サーバーも一覧と同じ
+    // `judgmentBadgeRows` で数える)。窓口Aの `presentable` は内訳行にだけ出し、バッジには使わない
+    // (バッジと一覧が食い違う原因だった。2026-11-21 ユーザー「バッジ1つだけど、中見ると4件」)。
+    // 0 のときは `CountBadge` が何も出さない。Vault を読めないときは「!」で 0 件と区別する。
     const tick = () =>
       count({})
         .then((r) => {
           if (!alive) return null;
-          setUnknown(r.presentable === null);
-          setN(r.presentable ?? undefined);
-          setTotal(r.presentableTotal ?? undefined);
+          setUnknown(!r.openKnown);
+          setN(r.open);
           return null;
         })
         .catch(() => {});
@@ -169,13 +164,13 @@ function useJudgmentBadge(): {
       stop();
     };
   }, [count, signalTimes]);
-  return { n, total, unknown };
+  return { n, unknown };
 }
 
 /**
  * 下部バーの「ユーザー判断」の1行(PC も iPhone も同じ)。
- * 件数は**確認箱の open 総数**だけ(内訳は確認箱の中。`presentable` / `presentableTotal`。どちらも判断窓口の
- * Python 1か所の答え)。両方 0 なら出さない。
+ * 件数は**確認箱の判断タブに並ぶカードの数**(件数 RPC の `open`)。内訳(窓口Aがいま出せる数など)は
+ * 確認箱の中の1行に出す。0 なら出さない。
  */
 function BoxTabLink({ currentScreen, openScreen }: BoxTabLinkProps) {
   const badge = useJudgmentBadge();
@@ -187,11 +182,10 @@ function BoxTabLink({ currentScreen, openScreen }: BoxTabLinkProps) {
   }, [openScreen]);
   const active = currentScreen?.screenId === BOX_TAB_SCREEN_ID;
   // jsx を prop に渡すと lint(react-perf)に当たるので、要素は一度だけ作る。
-  // 「確認箱の未回答の合計」(例 15)。内訳は確認箱の中の1行。総数が分からなければ窓口Aが出せる数だけ(judgmentBadgeLabel)
+  // 一覧と同じ数(例 4)。内訳は確認箱の中の1行。
   const trailing = CountBadge({
     n: badge.n,
     unknown: badge.unknown,
-    text: judgmentBadgeLabel(badge.n, badge.total),
   });
   return (
     <SidebarRow

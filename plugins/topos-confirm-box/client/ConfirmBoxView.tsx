@@ -41,7 +41,7 @@ import {
   confirmBoxPermitRpc,
   reportsListRpc,
   cardChatSeenRpc,
-  countOpen,
+  judgmentBadgeCount,
   judgmentTabRows,
 } from "../shared/contract.js";
 import {
@@ -219,7 +219,7 @@ export function ConfirmBoxView({
       setError(null);
       // 一覧とバッジは別の取得なので、30秒の周期次第で数がずれて見える(2026-10-26 20対18の報告)。
       // 一覧の未決数が前回から変わったら、バッジ側も同時に取り直して揃える。
-      const open = countOpen(next.items);
+      const open = judgmentBadgeCount(next.items);
       if (lastOpen.current !== null && lastOpen.current !== open) notifyBoxChanged();
       lastOpen.current = open;
       return true;
@@ -898,6 +898,15 @@ export function ConfirmBoxView({
   // 上部の「UI変更 / それ以外 / 全て」。件数は他の絞り込み後の行で数える(押したときの件数と一致させる)。
   const scopeNumbers = useMemo(() => scopeCounts(baseRows), [baseRows]);
   const visible = useMemo(() => filterByScope(baseRows, uiScope), [baseRows, uiScope]);
+  // 判断タブのバッジは**いま一覧に出ているカード数**。別の RPC の数を出すと、絞り込み・返事待ち・
+  // ノート化前の行の差で「バッジ1・一覧4」になる(2026-11-21 ユーザー指摘)。データ取得前だけ RPC の数。
+  const shownCounts = useMemo(
+    () =>
+      data === null || data === undefined
+        ? counts
+        : ({ ...counts, items: visible.length } as Partial<Record<TabId, number>>),
+    [counts, data, visible.length],
+  );
 
   // 「UIの最終チェック」を順に片付ける状態(見ているカード・返事待ち・未読の印)。
   // **一覧そのもの**(ufcAllIds)は絞り込みで隠れても消さずに flow へ渡す。絞り込み後の一覧だけを渡すと、
@@ -1179,7 +1188,7 @@ export function ConfirmBoxView({
           <HeaderSlot
             show={openScreen !== undefined}
             active={shownTab}
-            counts={counts}
+            counts={shownCounts}
             colors={c}
             onSelect={selectFromHeader}
             onRefresh={refreshFromHeader}
@@ -1198,7 +1207,7 @@ export function ConfirmBoxView({
             mode={stripMode(mode, openScreen !== undefined)}
             tabs={tabs}
             shownTab={shownTab}
-            counts={counts}
+            counts={shownCounts}
             selectTab={selectTab}
             styles={s}
             colors={c}

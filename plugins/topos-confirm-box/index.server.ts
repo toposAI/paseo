@@ -43,6 +43,7 @@ import {
   reportsOpenRpc,
   countUrgentUnreadNotifications,
   isNotificationItem,
+  judgmentBadgeRows,
   priorityArchiveRpc,
   priorityDetailRpc,
   priorityListRpc,
@@ -123,7 +124,6 @@ import {
   reopenVaultDecision,
   vaultSourceEnabled,
 } from "./server/vault-decisions.js";
-import { isJudgmentCounted } from "./shared/judgment-open.js";
 import {
   cachedPresentableCounter,
   computeBadge,
@@ -862,10 +862,11 @@ export default function contribute(server: PluginServerContext) {
     // 再起動直後(判断カードの行がまだ無い)でも自動出題を始める。2回目以降は何もしない。
     ensureAutoAsk(ctx.paseo);
     const { items, sources, generatedAt } = await collectCached(ctx);
-    // 数え方の SSOT は `countJudgmentCounted`。判断窓口の counts.open(N)と同じ対象に揃えるため、
-    // Vault 判断ノート由来の項目と permit のうち state が new だけを数え、材料待ち・承認済み・既読と
-    // ノートを持たない古い箱の判断行(答え先が無い行)は数えない。通知だけの項目も数えない。
-    const open = items.filter(isJudgmentCounted);
+    // 数える側と並べる側の SSOT は `judgmentBadgeRows`。判断タブの既定の一覧と同じ関数を通すので、
+    // バッジの数と一覧のカード数は必ず一致する(2026-11-21 ユーザー「バッジ1つだけど、中見ると4件」)。
+    // 以前はここだけ `countJudgmentCounted`(Vault ノート + permit)で数え、画面は `judgmentTabRows` で
+    // 並べていたため、ノートになっていない箱の判断行や返事待ちの行だけ数がずれた。
+    const open = judgmentBadgeRows(items);
     // N の対象(Vault ノート)を読めなかった/読まない設定のときは 0 件を「判断待ちなし」と誤読させない。
     // 出所が failedSources に入っていれば `collect` が Vault を読めなかった(`applyVaultSource(..., true)`)。
     const openKnown = vaultSourceEnabled() && sources.every((src) => src.ok);
@@ -912,8 +913,9 @@ export default function contribute(server: PluginServerContext) {
     const shownPresentable =
       presentable === null || shownTotal === null ? presentable : Math.min(presentable, shownTotal);
     return {
-      // 確認箱タブの数もサイドバーと同じく返事待ちを引く(画面内で数が食い違わないように)。
-      open: Math.max(0, open.length - awaitingReply),
+      // バッジ = 判断タブの既定の一覧に出るカードの数。返事待ちも一覧に出ているので引かない
+      // (引くと「バッジ1・一覧4」になる。2026-11-21)。
+      open: open.length,
       openKnown,
       presentable: shownPresentable,
       presentableTotal: shownTotal,

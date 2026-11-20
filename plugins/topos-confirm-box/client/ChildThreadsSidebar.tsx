@@ -1319,7 +1319,7 @@ function rowIcon(row: SidebarRowView<ChildThread>, t: ChildThread): string {
  * 2026-10-26 に「完了待ち」を廃止したので、完了待ちの件数チップは無い。
  * 0件の状態は出さない(件数の無いチップは情報にならない)。
  */
-/** 確認箱の未回答の合計(下部バーのバッジと同じ出所 `presentableTotal`)。取れないうちは undefined。 */
+/** 確認箱の判断タブに並ぶカードの数(下部バーのバッジと同じ出所 `open`)。取れないうちは undefined。 */
 function useBoxTotal(): number | undefined {
   const count = useRpc(confirmBoxCountRpc);
   const [total, setTotal] = useState<number | undefined>(undefined);
@@ -1328,7 +1328,7 @@ function useBoxTotal(): number | undefined {
     const tick = () =>
       count({})
         .then((r) => {
-          if (alive) setTotal(r.presentableTotal ?? undefined);
+          if (alive) setTotal(r.open);
           return null;
         })
         .catch(() => {});

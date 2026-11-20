@@ -120,7 +120,7 @@ test("(e) 印ありも印なしの選択肢つきも通知タブに出ない(選
   );
 });
 
-test("(f) countOpen は判断窓口の N と同じ対象(Vault ノート由来と permit だけ。旧形式・ノート無しの箱行は数えない)", () => {
+test("(f) countOpen は判断タブの既定の一覧と同じ対象(承認済み・既読・旧形式・中身の無い箱行は数えない)", () => {
   const rows = [
     MAIL,
     JUDGMENT,
@@ -138,8 +138,13 @@ test("(f) countOpen は判断窓口の N と同じ対象(Vault ノート由来�
     // ノート化されていない古い箱の判断行(N に出てこない。2026-10-27)
     item({ id: "box:stale", key: "coord-j-6b02455-20261025" }),
   ];
-  // Vault ノート由来1件 + permit 1件。判断印だけの箱の行(box:judgment)はノート化されるまで数えない
-  assert.equal(countOpen(rows), 2);
+  // 一覧に出るのは box:judgment・permit・Vault ノート由来の3件。バッジも同じ3件。
+  // (旧実装は窓口の N = Vault + permit の2件で、一覧4件と食い違っていた。2026-11-21)
+  assert.equal(
+    judgmentTabRows(rows, { showDone: false, prio: null, newestFirst: false }).length,
+    3,
+  );
+  assert.equal(countOpen(rows), 3);
 });
 
 test("バグ報告・子スレ完了まとめは専用タブのみ(判断タブにも通知タブにも出さない)", () => {
