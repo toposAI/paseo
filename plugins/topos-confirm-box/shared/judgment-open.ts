@@ -16,8 +16,9 @@
  * (ノート化が遅れた判断が画面から消える)。N に数える対象は行の対象の部分集合にしてある
  * (バッジに出ている件は必ず一覧にもある)。
  *
- * 数え方はここ1本にまとめ、確認箱の中のバッジ・下部バー(`index.client.tsx`)・判断タブの既定の絞り込みは
- * すべてこのファイルの述語を使う(片方だけ直すと再びずれる)。
+ * 数え方はここ1本にまとめ、**判断窓口の N**(`countJudgmentCounted`)として使う。
+ * 確認箱のバッジ・下部バーは 2026-11-21 から `shared/contract.ts` の `judgmentBadgeRows`
+ * (= 判断タブの既定の一覧)を使い、この N は使わない(旧: 両方がこのファイルの述語を使っていた)。
  */
 import { isJudgmentItem } from "./contract.js";
 import type { ConfirmBoxItem } from "./contract.js";

@@ -752,9 +752,11 @@ export function rejectComment(text: string): string | null {
 }
 
 /**
- * カードとして中身があるか。**箱(`kind: "box"`)の判断印つき**で、本文(まとめ・背景)も
+ * カードとして読める中身があるか。**箱(`kind: "box"`)の判断印つき**で、本文(まとめ・背景)も
  * 選択肢・質問・画像も無い行は判断タブに並べない(2026-11-21 ユーザー「バッジ1つだけど、中見ると4件」)。
- * 中身の無い行は数える側にも並べる側にも出さず、通知として拾える出所なら通知タブへ回す。
+ * 件名だけの行は中身と見なさない(件名は一覧の見出しであって、答える材料ではない)。
+ * 中身の無い行は**判断のまま**一覧とバッジから外す(通知へは回さない。通知にすると
+ * `ackReject` が既読で閉じることを許し、誰も答えていない判断が黙って閉じる)。
  * permit と Vault ノート由来(`kind: "pending"`)は中身の有無に関わらず判断として扱う
  * (permit は拒否ボタンが本体、ノートは本文を Vault 側が持つ)。
  */
@@ -767,7 +769,7 @@ export function hasCardContent(item: ConfirmBoxItem): boolean {
 
 export function isJudgmentItem(item: ConfirmBoxItem): boolean {
   if (item.kind === "permit") return true;
-  return item.judgment === true && hasCardContent(item);
+  return item.judgment === true;
 }
 
 /**
@@ -796,6 +798,9 @@ export function judgmentTabRows(
   const rows = items.filter(
     (i) =>
       (isJudgmentItem(i) || (opts.legacy === true && isLegacyOptionItem(i))) &&
+      // 中身の無い箱の判断行は並べない(件数側もこの関数を通すのでバッジからも消える)。
+      // 判断の分類(`isJudgmentItem`)自体は変えないので、通知タブへ移って既読で閉じられることはない。
+      hasCardContent(i) &&
       // 既定は **open だけ**(承認済み・既読を出さない)。`showDone` の時だけ決定済みも並べる。
       // 判断かどうかは上の条件(`isJudgmentItem` / 旧形式)が判定済みなので、ここは state だけを見る
       // (旧形式は `judgment` 印を持たないため、`isJudgmentOpen` を掛けると `legacy: true` でも出なくなる)。

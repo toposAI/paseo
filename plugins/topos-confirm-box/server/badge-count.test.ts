@@ -68,7 +68,7 @@ test("バッジの件数 = 判断タブの既定の一覧に出るカード数",
   assert.equal(countJudgmentCounted(items), 3, "窓口の N は従来どおり");
 });
 
-test("中身の無い箱の判断行は一覧に出さず、通知として拾える出所なら通知タブへ回す", () => {
+test("中身の無い箱の判断行は一覧にもバッジにも出さず、通知へは回さない(既読で閉じさせない)", () => {
   const blank = item("blank", { judgment: true, summary: "", background: "" });
   const items = [
     vault("open-1"),
@@ -87,7 +87,9 @@ test("中身の無い箱の判断行は一覧に出さず、通知として拾�
     false,
     "本文も選択肢も無いカードは並べない",
   );
-  assert.equal(isNotificationItem(blank), true, "捨てずに通知タブへ回す");
+  // 判断のままなので通知タブには出ない。通知にすると ackReject が「既読」で閉じることを許し、
+  // 誰も答えていない判断が黙って閉じる(index.server.ts の ackReject)。
+  assert.equal(isNotificationItem(blank), false, "通知へ回さない(既読で閉じさせない)");
 });
 
 test("返事待ち・材料待ち・保留も、一覧に出る限りバッジに数える(数え漏らさない)", () => {
