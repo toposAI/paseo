@@ -325,6 +325,39 @@ function useZoomComment(comments: ImageComments, zoom: number | null, onSaved: (
   return { send, saved };
 }
 
+/**
+ * 決定済みカードの「↩ 戻す」。1回押しでは実行せず、1回目で確かめ表示にし、
+ * 4秒以内にもう一度押したときだけ実行する(通常カードの undoPress と同じ作法)。
+ * 2026-11-21 ユーザー指摘「決定済み表示から戻せるようにしてって言ったけどなおってない」。
+ */
+function useUndoPress(onUndo: (item: ConfirmBoxItem) => Promise<void>, item: ConfirmBoxItem) {
+  const [armed, setArmed] = useState(false);
+  const [undoing, setUndoing] = useState(false);
+  useEffect(() => {
+    if (!armed) return undefined;
+    const t = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(t);
+  }, [armed]);
+  const press = useCallback(async () => {
+    if (undoing) return;
+    if (!armed) {
+      setArmed(true);
+      return;
+    }
+    setArmed(false);
+    setUndoing(true);
+    try {
+      await onUndo(item);
+    } finally {
+      setUndoing(false);
+    }
+  }, [armed, onUndo, item, undoing]);
+  let label = "↩ 戻す";
+  if (undoing) label = "戻しています…";
+  else if (armed) label = "もう一度押すと戻します";
+  return { press, label, undoing };
+}
+
 export function UiFinalCheckCard({
   item,
   styles,
@@ -339,6 +372,7 @@ export function UiFinalCheckCard({
   nextExists,
   onChoose,
   onDone,
+  onUndo,
   onToggle,
   onSent,
   onReply,
@@ -361,6 +395,8 @@ export function UiFinalCheckCard({
   onChoose: (item: ConfirmBoxItem, optionId: string) => Promise<void>;
   /** 完了にして閉じる(数秒は元に戻せる)。カードの「完了」ボタン専用。画像コメントでは呼ばない。 */
   onDone: (item: ConfirmBoxItem) => void;
+  /** 押し間違えた決定を取り消して未決定へ戻す(決定済みの表示から戻せるように。2026-11-21 ユーザー指摘)。 */
+  onUndo: (item: ConfirmBoxItem) => Promise<void>;
   onToggle: (id: string) => void;
   onSent: (id: string) => void;
   onReply: (id: string) => void;
@@ -489,6 +525,7 @@ export function UiFinalCheckCard({
   const clearFailed = useCallback(() => setFlushFailed(false), []);
   const { send: sendImageComment, saved: zoomSaved } = useZoomComment(comments, zoom, clearFailed);
   const approved = item.state === "approved";
+  const undo = useUndoPress(onUndo, item);
   const isCurrent = flow.current === item.id;
   const status = ufcStatus(flow, item.id);
   const zoomSource = zoom === null ? null : (sources[zoom] ?? null);
@@ -599,7 +636,21 @@ export function UiFinalCheckCard({
               </View>
             ) : null}
             {approved ? (
-              <Text style={styles.text}>✓ OK しました</Text>
+              <View style={rowWrap}>
+                <Text style={styles.text}>✓ OK しました</Text>
+                {/* 押し間違えたとき、決定済みの表示からそのまま戻せるようにする
+                    (2026-11-21 ユーザー指摘「決定済み表示から戻せるようにしてって言ったけどなおってない」)。 */}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="この決定を取り消して未決定に戻す"
+                  testID="ufc-undo"
+                  disabled={undo.undoing}
+                  style={styles.btn}
+                  onPress={undo.press}
+                >
+                  <Text style={styles.btnText}>{undo.label}</Text>
+                </Pressable>
+              </View>
             ) : (
               <>
                 <View style={rowWrap}>

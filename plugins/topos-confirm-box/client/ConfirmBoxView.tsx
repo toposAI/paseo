@@ -256,9 +256,13 @@ export function ConfirmBoxView({
   useEffect(() => {
     if (!data) return;
     const ids = new Set(data.items.map((v) => v.id));
+    // 決定済み(approved)になった項目の「受け取りました」も捨てる。決定済みのカードは一覧に残る作りなので、
+    // ここで捨てないと押した印(ack)が残り続け、同じカードの「↩ 戻す」が押せないままになる
+    // (2026-11-21 ユーザー指摘「確認箱押し間違えた…決定済み表示から戻せるようにしてって言ったけどなおってない」)。
+    const decided = new Set(data.items.filter((v) => v.state === "approved").map((v) => v.id));
     setFadedOut((cur) => (cur.some((id) => !ids.has(id)) ? cur.filter((id) => ids.has(id)) : cur));
     setAcks((cur) => {
-      const gone = Object.keys(cur).filter((id) => !ids.has(id));
+      const gone = Object.keys(cur).filter((id) => !ids.has(id) || decided.has(id));
       if (gone.length === 0) return cur;
       const next = { ...cur };
       for (const id of gone) {
@@ -1076,6 +1080,9 @@ export function ConfirmBoxView({
               chip(`${UI_SCOPE_LABELS[k]} ${scopeNumbers[k]}`, uiScope === k, () => chooseScope(k)),
             )
           )}
+          {/* 誤押ししてから戻すとき、折り畳みを開かずに1タップで決定済みを出せるよう、常に見える行へ移した
+              (2026-11-21 ユーザー指摘「決定済み表示から戻せるように」)。 */}
+          {data !== null ? chip("決定済みも表示", showDone, () => setShowDone((v) => !v)) : null}
         </View>
         <Pressable accessibilityRole="button" style={s.filterLine} onPress={toggleFilter}>
           {/* 未取得の間に「…0件」と出すと、チップと同じ誤読(取得前の0)がここに残る。 */}
@@ -1090,7 +1097,6 @@ export function ConfirmBoxView({
               chip(PRIORITY_LABEL[k], prio === k, () => setPrio(k)),
             )}
             {chip(sortNew ? "新しい順" : "優先度順", true, () => setSortNew((v) => !v))}
-            {chip("決定済みも表示", showDone, () => setShowDone((v) => !v))}
             {chip("印なし(旧形式)", !legacyOff, () => setLegacyOff((v) => !v))}
           </View>
         ) : null}
@@ -1142,6 +1148,7 @@ export function ConfirmBoxView({
                     nextExists={ufcNextExists}
                     onChoose={choose}
                     onDone={complete}
+                    onUndo={undoDecision}
                     onToggle={toggle}
                     onSent={ufc.sent}
                     onReply={ufc.replied}
@@ -2007,14 +2014,23 @@ function ItemCard({
     const t = setTimeout(() => setUndoArmed(false), 4000);
     return () => clearTimeout(t);
   }, [undoArmed]);
-  const undoPress = useCallback(() => {
+  // 「戻す」の実行中だけ押せなくする。押した直後は「受け取りました」の印(ack)が残るが、
+  // それで戻せなくしてはいけない(2026-11-21 ユーザー指摘)。誤押しの確かめは上の2回押しで足りる。
+  const [undoing, setUndoing] = useState(false);
+  const undoPress = useCallback(async () => {
+    if (undoing) return;
     if (!undoArmed) {
       setUndoArmed(true);
       return;
     }
     setUndoArmed(false);
-    void onUndo(item);
-  }, [undoArmed, onUndo, item]);
+    setUndoing(true);
+    try {
+      await onUndo(item);
+    } finally {
+      setUndoing(false);
+    }
+  }, [undoArmed, onUndo, item, undoing]);
   // 送信中・受け取り済みの間だけ押せなくする。失敗表示のあとは押し直せるよう戻す
   // (「送れませんでした・もう一度」と言いながら押せない、を防ぐ)。判定は shared 側に切り出して単体テストで固定。
   const busy = optionDisabledByAck(ack);
@@ -2239,8 +2255,8 @@ function ItemCard({
               accessibilityRole="button"
               accessibilityLabel="この決定を取り消して未決定に戻す"
               testID="card-undo"
-              disabled={busy}
-              style={footBtnStyle}
+              disabled={undoing}
+              style={undoing ? StyleSheet.flatten([styles.footBtn, styles.off]) : styles.footBtn}
               onPress={undoPress}
             >
               <Text style={styles.footText}>{undoArmed ? "もう一度押すと戻します" : "↩ 戻す"}</Text>

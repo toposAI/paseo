@@ -205,3 +205,22 @@ test("取り消しの配線: RPC・知らせ(受け箱)・台帳追記・画面�
   assert.match(view, /もう一度押すと戻します/);
   assert.match(view, /undoArmed/);
 });
+
+test("決定済みから戻せる: 印(ack)が残っていても戻すボタンは押せ、決定済みカードにも戻すがある", () => {
+  // 2026-11-21 ユーザー「確認箱押し間違えた…決定済み表示から戻せるようにしてって言ったけどなおってない」。
+  // 決定済みのカードは一覧に残る作りなので、押した印(ack)を消さないと `busy` が立ちっぱなしになり、
+  // 戻すボタンが `disabled` のままで押せなかった。同じことが二度起きないよう、配線を直接確かめる。
+  const view = fs.readFileSync(new URL("../client/ConfirmBoxView.tsx", import.meta.url), "utf8");
+  const itemCard = view.slice(view.indexOf("function ItemCard("));
+  const undoBtn = itemCard.slice(itemCard.indexOf('testID="card-undo"'));
+  assert.match(undoBtn.slice(0, 300), /disabled=\{undoing\}/, "戻すの実行中だけ止める");
+  assert.doesNotMatch(undoBtn.slice(0, 300), /disabled=\{busy\}/, "ack が残ると押せなくなる");
+  // 決定済み(approved)になった項目の ack は一覧から消えるのを待たずに捨てる。
+  const cleanup = view.slice(view.indexOf("const decided = new Set("));
+  assert.match(cleanup.slice(0, 400), /decided\.has\(id\)/, "approved の印を捨てる");
+  // UIの最終チェックカード(approved)も決定済みなので、同じ戻す経路を持つ。
+  const ufc = fs.readFileSync(new URL("../client/UiFinalCheckCard.tsx", import.meta.url), "utf8");
+  assert.match(ufc, /testID="ufc-undo"/);
+  assert.match(ufc, /onUndo: \(item: ConfirmBoxItem\) => Promise<void>/);
+  assert.match(view, /onUndo=\{undoDecision\}/);
+});

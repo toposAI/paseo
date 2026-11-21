@@ -138,9 +138,11 @@ test("画面: カードの背景は報告のURLがあるカードだけ押せて
 test("画面: カード内のボタンとチャット欄は自前の押下を持ち、背景の押下にしない", () => {
   const card = source("../client/ConfirmBoxView.tsx");
   // カード内のボタンは今までどおり自分の onPress を持つ(入れ子の押下は手前が受け取る)
-  for (const label of ["▶ 背景", "▶ 会話", "✓ 完了", "✕ 却下"]) {
+  for (const label of ["▶ 背景", "▶ 会話", "✕ 却下"]) {
     assert.ok(card.includes(label), `${label} のボタンが消えている`);
   }
+  // 完了の見出しは doneLabel が組み立てる(溜めたコメント数を出すため。2026-11-21 に文字列直書きから変更)。
+  assert.match(card, /\{doneLabel\(imgComments\.saved\.length, "✓ "\)\}/);
   assert.match(card, /onPress=\{toggleBg\}/);
   assert.match(card, /onPress=\{openPane\}/);
   assert.match(card, /onPress=\{completePress\}/);
