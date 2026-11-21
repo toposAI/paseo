@@ -259,6 +259,13 @@ import {
   questionResponse,
 } from "./server/permits.js";
 import type { PermitAgentLike } from "./server/permits.js";
+import {
+  cachedPermitRouter,
+  filterCoordinatorPermits,
+  resolvePermitRouter,
+  type PermitAgentInput,
+  type PermitHideResult,
+} from "./server/permit-route.js";
 import { isUiFinalCheck } from "./shared/ui-final-check.js";
 import {
   answerCard,
@@ -425,6 +432,14 @@ export default function contribute(server: PluginServerContext) {
       const result = await ctx.paseo.agents.list();
       permitItems = permitsToItems(result.entries.map((entry) => entry.agent));
       permitDetail = `エージェント ${result.entries.length} 件から実行時に取得`;
+      // 総司令塔が決める承認待ちは箱に出さない(2026-11-21 ユーザー「ださないで総司令塔で判断して許可してよ」)。
+      // 判定は Python 側1か所。隠すのは**その要求だけ**で、箱からの応答は受けない(決めるのは総司令塔)。
+      const hidden = await hideToCoordinator(result.entries.map((entry) => entry.agent));
+      if (hidden && hidden.size > 0) {
+        const before = permitItems.length;
+        permitItems = filterCoordinatorPermits(permitItems, hidden);
+        permitDetail += `。総司令塔が決める ${before - permitItems.length} 件は箱に出さない(受け箱へ通知)`;
+      }
     } catch (error) {
       permitOk = false;
       permitDetail = `取得できません: ${(error as Error).message}`;
@@ -486,7 +501,51 @@ export default function contribute(server: PluginServerContext) {
   let collectCache: { dir: string; at: number; value: CollectResult } | null = null;
   const invalidateCollect = (): void => {
     collectCache = null;
+    // 承認待ちの振り分けの短時間控えも捨てる(総司令塔が決めた直後に箱へ出し直さない)
+    permitRouteCacheValue = null;
   };
+
+  // --- 承認待ちの振り分け(確認箱に出さず総司令塔の受け箱へ)
+  const permitRoute = cachedPermitRouter(resolvePermitRouter());
+  let permitRouteCacheValue: { key: string; at: number; value: PermitHideResult } | null = null;
+  /**
+   * 承認待ちのうち「総司令塔が決めるもの」の ID 群。判定できなければ null(=全部箱に残す)。
+   * `cachedPermitRouter` は集合が変わらない限り python を起こさないが、判定は
+   * **要求IDを要求IDに1回だけ**受け箱へ投函するので(cache 5秒でも)重複しない。
+   */
+  async function hideToCoordinator(agents: PermitAgentLike[]): Promise<Set<string> | null> {
+    if (!permitRoute) return null;
+    const byAgent = new Map<string, PermitAgentInput>();
+    for (const a of agents) {
+      const id = typeof a.id === "string" ? a.id : "";
+      if (!id) continue;
+      const pending: Record<string, unknown>[] = Array.isArray(a.pendingPermissions)
+        ? (a.pendingPermissions as Record<string, unknown>[])
+        : [];
+      if (pending.length === 0) continue;
+      byAgent.set(id, {
+        id,
+        title: typeof a.title === "string" ? a.title : "",
+        cwd: typeof a.cwd === "string" ? a.cwd : "",
+        pending,
+      });
+    }
+    if (byAgent.size === 0) return null;
+    const key = [...byAgent.values()]
+      .map((a) => `${a.id}:${a.pending.map((p) => String(p.id)).join(",")}`)
+      .join("|");
+    if (
+      permitRouteCacheValue &&
+      permitRouteCacheValue.key === key &&
+      Date.now() - permitRouteCacheValue.at < 2_000
+    ) {
+      return permitRouteCacheValue.value.hide;
+    }
+    const got = await permitRoute([...byAgent.values()]);
+    if (!got.ok) return null;
+    permitRouteCacheValue = { key, at: Date.now(), value: got };
+    return got.hide;
+  }
 
   async function collectCached(ctx: Parameters<typeof collect>[0]): Promise<CollectResult> {
     const dir = resolveConfirmBoxDir();
