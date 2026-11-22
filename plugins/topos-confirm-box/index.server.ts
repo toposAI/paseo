@@ -228,6 +228,7 @@ import {
   cardReplyMarks,
   countAwaitingReply,
   cardExists,
+  hiddenReplacement,
   markQueuedFromPane,
   markSeen,
   panePending,
@@ -1422,9 +1423,14 @@ export default function contribute(server: PluginServerContext) {
       const dir = resolveConfirmBoxDir();
       const target = { id: input.id, key: input.key };
       const rows = boxRows(dir);
+      // 取り下げたカードは `found:false` で返し、代わりに作られたカードの id を添える
+      // (画面はそこへ開き直すか、無ければ閉じる。2026-11-22)。
+      const replacement = hiddenReplacement(dir, target, rows);
       return {
         found: cardExists(dir, target, rows),
         messages: readCardChat(dir, target, { topic: input.topic }, rows),
+        ...(replacement !== undefined ? { hidden: true } : {}),
+        ...(replacement ? { replacedBy: replacement } : {}),
         ...(input.topic ? { pending: panePending(dir, target, Date.now(), rows) } : {}),
       };
     } catch {

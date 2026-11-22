@@ -170,6 +170,9 @@ export function sayToCard(
   const clean = text.replace(/\s+/g, " ").trim().slice(0, TEXT_MAX);
   if (!id) return { ok: false, message: "この項目はチャットできません(id なし)" };
   if (!clean) return { ok: false, message: "空です" };
+  // 取り下げたカードへは書かない(`askFromPane` と同じ理由。2026-11-22)。
+  const replacement = hiddenReplacement(dir, { id, key: key ?? undefined });
+  if (replacement !== undefined) return { ok: false, message: hiddenRefusal(replacement) };
 
   const ts = Date.now();
   // 同じ項目に何度でも聞けるので、ms まで入れて一意にする(再起動をまたいでも衝突しない)。
@@ -230,6 +233,10 @@ export function askFromPane(
   if (!id) return { ok: false, message: "この項目はチャットできません(id なし)" };
   if (!clean) return { ok: false, message: "空です" };
   if (!agentId.trim()) return { ok: false, message: "送り先がありません" };
+  // 取り下げたカードへは書かない(2026-11-22 ユーザー「隠したカードのチャット欄が残る」)。
+  // その質問は誰も読まない=迷子になるので、代わりのカードを伝えて送らせない。
+  const replacement = hiddenReplacement(dir, { id, key: key ?? undefined });
+  if (replacement !== undefined) return { ok: false, message: hiddenRefusal(replacement) };
   const replyId = `cbui-${id.slice(0, 120)}-${now}`.slice(0, REPLY_ID_MAX);
   appendLines(dir, chatsFile(), [
     {
@@ -574,8 +581,79 @@ export function cardExists(
   target: CardChatTarget,
   preRead?: Record<string, unknown>[],
 ): boolean {
+  const rows = preRead ?? boxRows(dir);
   const keys = targetKeys(target);
-  return (preRead ?? boxRows(dir)).some((r) => (r.t === "item" || !r.t) && cardMatcher(keys)(r));
+  if (isHiddenTarget(rows, target)) return false;
+  return rows.some((r) => (r.t === "item" || !r.t) && cardMatcher(keys)(r));
+}
+
+/**
+ * `hide` 済みのカード(まだ `unhide` されていない)の id 集合。後勝ち=追記順で最後の hide/unhide が正。
+ * 箱を畳む `foldBoxEvents` が終状態として一覧から外すのと**同じ規則**を、行だけで見るために置く
+ * (隠したカードのチャット欄が一覧から消えても読めて残っていた。2026-11-22)。
+ */
+export function hiddenCardIds(rows: readonly Record<string, unknown>[]): Set<string> {
+  const hidden = new Set<string>();
+  for (const r of rows) {
+    if (r.t === "hide" && typeof r.id === "string" && r.id) hidden.add(r.id);
+    else if (r.t === "unhide" && typeof r.id === "string") hidden.delete(r.id);
+  }
+  return hidden;
+}
+
+/** その id/key が取り下げたカードを指しているか。 */
+export function isHiddenTarget(
+  rows: readonly Record<string, unknown>[],
+  target: CardChatTarget,
+): boolean {
+  const hidden = hiddenCardIds(rows);
+  if (hidden.size === 0) return false;
+  return rows.some(
+    (r) =>
+      (r.t === "item" || !r.t) && hidden.has(field(r, "id")) && cardMatcher(targetKeys(target))(r),
+  );
+}
+
+/**
+ * 取り下げたカードの代わりに作られたカード(同じ key / key の接頭辞 `<旧key>-`)。
+ * 無ければ null。`hiddenReplacement` は「取り下げられていない」時だけ undefined を返す。
+ */
+export function replacementOf(
+  rows: readonly Record<string, unknown>[],
+  oldId: string,
+  oldKey: string | null,
+): string | null {
+  const hidden = hiddenCardIds(rows);
+  const items = rows.filter((r) => (r.t === "item" || !r.t) && !hidden.has(field(r, "id")));
+  const byReissue = items.find((r) => field(r, "reissued_from") === oldId);
+  if (byReissue) return field(byReissue, "id") || null;
+  const key = (oldKey ?? "").trim();
+  if (!key) return null;
+  const same = items.filter((r) => field(r, "id") !== oldId && field(r, "key") === key);
+  const prefix = items.filter((r) => {
+    const k = field(r, "key");
+    return field(r, "id") !== oldId && k.length > key.length && k.startsWith(`${key}-`);
+  });
+  const hit = same.at(-1) ?? prefix.at(-1);
+  return hit ? field(hit, "id") || null : null;
+}
+
+/** 取り下げ済みなら代わり(無ければ null)、取り下げられていなければ undefined。 */
+export function hiddenReplacement(
+  dir: string,
+  target: CardChatTarget,
+  preRead?: Record<string, unknown>[],
+): string | null | undefined {
+  const rows = preRead ?? boxRows(dir);
+  if (!isHiddenTarget(rows, target)) return undefined;
+  return replacementOf(rows, (target.id ?? "").trim(), target.key ?? null);
+}
+
+/** 取り下げたカードへ送ろうとした時の案内。代わりがあればそこへ、無ければ総司令塔へ。 */
+export function hiddenRefusal(replacement: string | null): string {
+  return replacement
+    ? `このカードは取り下げ済みです。代わりのカード(${replacement})のチャット欄から送ってください。`
+    : "このカードは取り下げ済みです。送っても誰も読みません(新しい発言は総司令塔が受け取ります)。";
 }
 
 export function readCardChat(
@@ -584,8 +662,11 @@ export function readCardChat(
   opts: { topic?: boolean } = {},
   preRead?: Record<string, unknown>[],
 ): CardChatMessage[] {
+  const rows = preRead ?? boxRows(dir);
+  // 取り下げたカードの会話は出さない(一覧から消えたカードのチャット欄が残って見えていた。2026-11-22)。
+  if (isHiddenTarget(rows, target)) return [];
   const keys = targetKeys(target);
-  const all = [...boxMessages(preRead ?? boxRows(dir), keys), ...legacyMessages(dir, keys)];
+  const all = [...boxMessages(rows, keys), ...legacyMessages(dir, keys)];
   // 「この話題だけ」では受領(ack)を会話に入れない(返事はsayだけ)。
   const out = opts.topic ? all.filter((m) => m.by !== "ack") : all;
   // 同じ ts なら質問が先、返答が後

@@ -41,6 +41,7 @@ import {
   confirmBoxPermitRpc,
   reportsListRpc,
   cardChatSeenRpc,
+  cardChatListRpc,
   judgmentBadgeCount,
   judgmentTabRows,
 } from "../shared/contract.js";
@@ -88,6 +89,7 @@ import { useCoordinatorTargets } from "./useCoordinatorTargets.js";
 import { isUsableAgentId, shouldSwitchPaneOnCardPress } from "../shared/card-pane.js";
 import { useCardPaneRoute } from "./useCardPaneRoute.js";
 import { useConfirmBoxPane } from "./useConfirmBoxPane.js";
+import { findReplacement } from "./usePaneReplacedBy.js";
 import { QuestionAnswer } from "./QuestionAnswer.js";
 import { UfcBar, UiFinalCheckCard } from "./UiFinalCheckCard.js";
 import { useUfcFlow } from "./useUfcFlow.js";
@@ -955,6 +957,7 @@ export function ConfirmBoxView({
   // 返事を読んだ(=そのカードの会話を開いた)ときだけ「見た」と台帳へ書く。
   // 画面に並んでいるだけでは既読にしない: 再読み込み・絞り込み切替で印が消えてしまうため(2026-11-05)。
   const seenRpc = useRpc(cardChatSeenRpc);
+  const cardChatList = useRpc(cardChatListRpc);
   // 通常カードの会話を開いたら「見た」と台帳へ書く(返事の目印を消す。開いただけで書き、並べただけでは書かない)。
   const replyPaneItem = paneCardId ? (data?.items.find((v) => v.id === paneCardId) ?? null) : null;
   const paneUnread = paneCardId ? data?.cardMarks?.[paneCardId]?.unread === true : false;
@@ -967,6 +970,51 @@ export function ConfirmBoxView({
         // 書けなくても印が残るだけ(次の周期でもう一度送る)。
       });
   }, [paneCardId, paneUnread, paneItemKey, seenRpc, reload]);
+  // 開いているカードが取り下げられたら、チャット欄ごと閉じる(2026-11-22 ユーザー「隠したカードの
+  // チャット欄が残る」)。箱に問い合わせ、代わりのカードがあればそこへ開き直し、無ければ閉じて知らせる。
+  // 一覧にまだ届いていないだけ(fresh)の間は待つ(読み込み中に勝手に閉じない)。
+  const paneGone = paneCardId !== null && data !== undefined && replyPaneItem === null;
+  const paneGoneRef = useRef<{ id: string; ts: number } | null>(null);
+  useEffect(() => {
+    if (!paneCardId || !paneGone) {
+      if (!paneCardId) paneGoneRef.current = null;
+      return;
+    }
+    // 同じカードでは5秒に1回だけ問い合わせる(箱がまだ hide を書いていない・読めなかった時に止めず、
+    // 一覧の更新のたびに叩き続けもしない)。
+    const asked = paneGoneRef.current;
+    if (asked?.id === paneCardId && Date.now() - asked.ts < 5000) return;
+    paneGoneRef.current = { id: paneCardId, ts: Date.now() };
+    let alive = true;
+    cardChatList({ id: paneCardId, key: paneItemKey ?? undefined })
+      .then((r) => {
+        if (!alive) return null;
+        // 代わり: 箱の答え → 一覧の札(`reissued_from` / key の接頭辞)。
+        const next =
+          r.replacedBy ??
+          findReplacement(data?.items ?? [], { id: paneCardId, key: paneItemKey })?.id ??
+          null;
+        if (next) {
+          setNotice("取り下げ済みのカードでした。代わりのカードを開きました。");
+          openPane({ kind: "card", id: next });
+          return null;
+        }
+        setNotice(
+          "このカードは取り下げ済みです。チャット欄を閉じました(新しい発言は総司令塔が受け取ります)。",
+        );
+        closePane();
+        return null;
+      })
+      .catch(() => {
+        // 読めなければ従来どおり開いたまま(止まったら次の一覧の更新でまた問い合わせる)。
+        if (alive) paneGoneRef.current = null;
+      });
+    return () => {
+      alive = false;
+    };
+    // cardChatList / openPane / closePane は描画ごとに変わりうるので依存に入れない(同じカードで1回だけ)。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paneCardId, paneGone, paneItemKey, data]);
   const markSeen = useCallback(
     (id: string) => {
       const target = ufcItems.find((v) => v.id === id);
@@ -1037,6 +1085,7 @@ export function ConfirmBoxView({
   const paneEl = pane ? (
     <CardChatPane
       item={paneItem}
+      takenDown={paneGone}
       agentId={paneAgentId}
       title={paneThreadTitle ?? undefined}
       colors={c}

@@ -611,6 +611,10 @@ export const cardChatListRpc = defineRpc({
   output: z.object({
     /** 箱にその項目が在るか。無い id(URL 手打ち・決定済み)への送信を止めるため(2026-10-22)。 */
     found: z.boolean(),
+    /** 取り下げ済み(hide された)カード。画面はチャット欄を閉じ、`replacedBy` があればそこへ開き直す(2026-11-22)。 */
+    hidden: z.boolean().optional(),
+    /** 取り下げたカードの代わりに作られたカードの id(無ければ無い)。 */
+    replacedBy: z.string().optional(),
     messages: z.array(
       z.object({
         ts: z.number(),

@@ -332,6 +332,7 @@ export function CardChatPane({
   onOpenThread,
   onDone,
   embedded = false,
+  takenDown = false,
   onSent,
   onReply,
   sendRef,
@@ -353,6 +354,8 @@ export function CardChatPane({
   onDone?: (() => void) | undefined;
   /** カードの中に差し込む(見出し・カード要約・幅の調整・スライドを出さず、会話と入力欄だけ)。 */
   embedded?: boolean;
+  /** 開いているカードが取り下げられた(hide された)か。true なら送信を止める(2026-11-22)。 */
+  takenDown?: boolean;
   /** 投函元へ送れた直後(UIの最終チェック: 返事待ちにして次のカードへ進める)。 */
   onSent?: () => void;
   /** 送った後に、相手の返事が増えた(UIの最終チェック: 見ていないカードに未読の印)。 */
@@ -478,6 +481,8 @@ export function CardChatPane({
   }, [agentId, sendAgentId, serverId, seeActivity, topic, hubPending]);
 
   const reason = useMemo(() => {
+    // 取り下げたカードの欄からは送らせない(送っても誰も読まない。2026-11-22)。
+    if (takenDown) return "このカードは取り下げ済みです(この欄からは送れません)";
     if (fallback) {
       if (!serverId) return "ホストに接続できません";
       // 投函元があるなら、閉じていても復元して届けられる(2026-11-06 ユーザー指示)。
@@ -493,7 +498,7 @@ export function CardChatPane({
     }
     if (!serverId) return "ホストに接続できません";
     return closedText;
-  }, [fallback, coordId, coordClosed, item, agentId, serverId, closedText]);
+  }, [fallback, coordId, coordClosed, item, agentId, serverId, closedText, takenDown]);
 
   // 元スレの履歴 + 購読。カードを切り替えると前のスレの応答が後から届くので、
   // 生きている間だけ反映する(alive フラグ)うえで、履歴は読み直す。
