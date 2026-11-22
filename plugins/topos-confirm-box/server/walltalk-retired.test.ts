@@ -12,7 +12,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { openThreadInPane, RETIRED_NOTICE } from "../client/open-pane-thread.js";
 import type { AgentRead } from "../client/open-pane-thread.js";
-import { isRetiredFromFacts, sameAgent } from "../client/retired-walltalk.js";
+import { isRetiredFromFacts, sameAgent } from "../shared/retired-walltalk.js";
 import { isArchived, isRetiredWalltalk, paseoHome, walltalkKeyOf } from "./walltalk-retired.js";
 
 const WID = "aaaa1111-2222-4333-8444-555566667777";

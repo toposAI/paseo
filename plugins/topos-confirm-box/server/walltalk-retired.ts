@@ -5,7 +5,7 @@
  * `~/.local/state/toposai/judgment_window/windows/`(`TOPOS_JUDGMENT_WINDOW_DIR` で差し替え可)。
  * アーカイブ済みの記録も Python の `is_archived` と同じく `~/.paseo/agents/<ws>/<id>.json` を直読みする
  * (`PASEO_HOME` で差し替え可)。
- * 規則そのものは `../client/retired-walltalk.ts` の `isRetiredFromFacts` 1本(画面と共有)。
+ * 規則そのものは `../shared/retired-walltalk.ts` の `isRetiredFromFacts` 1本(画面と共有)。
  *
  * 2026-11-22 出口レビュー3巡目 指摘2: 読み取りを client から server へ移した。client bundle は
  * esbuild の `platform: "neutral"` で組まれ `node:*` を解決できないため、client に `node:fs` を
@@ -15,7 +15,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isRetiredFromFacts, sameAgent } from "../client/retired-walltalk.js";
+import { isRetiredFromFacts, sameAgent } from "../shared/retired-walltalk.js";
 
 const HEX_ID = /^[0-9a-f][0-9a-f-]{5,35}$/;
 
