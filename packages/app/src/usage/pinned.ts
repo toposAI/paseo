@@ -265,12 +265,15 @@ export function resolvePinnedUsage(
 ): PinnedUsageSource[] {
   const lastGood = resolveLastGood(preferences, serverId ?? preferences.serverId, now);
   const pins = effectiveUsagePins(preferences, reports, lastGood);
-  // Accounts the host has no report for at all yet keep the place they last had.
+  // Accounts the host has no report for at all yet keep the place they last had, but only until the
+  // host has answered: once it lists accounts, one it no longer lists (a login that was replaced)
+  // is gone, and its kept numbers would show a limit nobody can select or refresh.
   const reportedIds = new Set(reports.map((entry) => entry.id));
+  const hostAnswered = reports.length > 0;
   const accounts = [
     ...reports,
     ...lastGood
-      .filter((entry) => !reportedIds.has(entry.id))
+      .filter((entry) => !hostAnswered && !reportedIds.has(entry.id))
       .map((entry) => ({
         id: entry.id,
         sourceId: entry.sourceId,

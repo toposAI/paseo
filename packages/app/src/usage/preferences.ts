@@ -206,8 +206,13 @@ export function rememberLastGood(
   // hosts' copies survive a lapse here. Copies older than a day are dropped everywhere they are
   // met, so a host the user never opens again does not keep them for good.
   const pruned = pruneLastGood(preferences, now);
+  // A host that lists accounts has dropped the ones it no longer lists; only a host that lists
+  // nothing (not loaded, or unreachable) keeps copies of accounts it cannot confirm.
+  const listed = new Set(reports.map((entry) => entry.id));
   const after = mergeById(
-    (pruned.lastGoodByHost[serverId] ?? []).filter((entry) => isFresh(entry, now)),
+    (pruned.lastGoodByHost[serverId] ?? []).filter(
+      (entry) => isFresh(entry, now) && (listed.size === 0 || listed.has(entry.id)),
+    ),
     available,
   );
   // Compare as stored: a copy read back from settings lacks the fields the schema drops, and the

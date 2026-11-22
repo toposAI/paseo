@@ -471,6 +471,35 @@ describe("usage that could not be read", () => {
     expect(window.label.startsWith("Claude Session")).toBe(true);
   });
 
+  it("drops a kept account the host no longer lists once the host lists other accounts", () => {
+    // A replaced login: its old ID is gone from the host, so its last numbers (30% wk, hours old)
+    // must not sit beside the account that is answering now.
+    const oldLogin: UsageReportEntry = {
+      ...claude,
+      id: "claude:old-login",
+      fetchedAt: "2026-10-30T03:00:00.000Z",
+      report: {
+        status: "available",
+        windows: [{ id: "weekly", label: "Weekly", shortLabel: "wk", usedPct: 30 }],
+      },
+    };
+    const current: UsageReportEntry = { ...claude, fetchedAt: "2026-10-30T11:59:00.000Z" };
+    const prefs = {
+      ...preferences([{ sourceId: "claude", windowId: "weekly" }]),
+      lastGoodByHost: withLastGood(oldLogin).lastGoodByHost,
+    };
+    const sources = resolvePinnedUsage([current], prefs, now, HOST);
+
+    expect(sources.map((source) => source.key)).toEqual([current.id]);
+    expect(sources[0]!.windows.map((window) => [window.percentText, window.stale])).toEqual([
+      ["80%", undefined],
+    ]);
+    // The same numbers do stand in while the host has listed nothing yet.
+    expect(resolvePinnedUsage([], prefs, now, HOST).map((source) => source.key)).toEqual([
+      "claude:old-login",
+    ]);
+  });
+
   it("shows nothing at all before any report has arrived", () => {
     expect(splitPinnedUsageRows(resolvePinnedUsage([], preferences(null), now), [])).toEqual([]);
   });

@@ -209,6 +209,27 @@ describe("rememberLastGood", () => {
     expect(rememberLastGood(stored, host, [], now)).toBe(stored);
   });
 
+  it("forgets an account the host stopped listing once it lists others, not while it lists none", () => {
+    const first = rememberLastGood(
+      DEFAULT_USAGE_PREFERENCES,
+      host,
+      [report("claude:old-login", "claude", "2026-10-30T09:00:00.000Z")],
+      now,
+    );
+    const unreachable = rememberLastGood(first, host, [], now);
+    const replaced = rememberLastGood(
+      first,
+      host,
+      [report("claude:new-login", "claude", "2026-10-30T11:00:00.000Z")],
+      now,
+    );
+
+    expect(unreachable.lastGoodByHost[host]?.map((entry) => entry.id)).toEqual([
+      "claude:old-login",
+    ]);
+    expect(replaced.lastGoodByHost[host]?.map((entry) => entry.id)).toEqual(["claude:new-login"]);
+  });
+
   it("replaces an account's copy with a later fetch but not an earlier one", () => {
     const first = rememberLastGood(
       DEFAULT_USAGE_PREFERENCES,
