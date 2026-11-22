@@ -87,9 +87,9 @@ import type { OpenThreadContext } from "./open-pane-thread.js";
 import { resolveOpenThreadId } from "./thread-target.js";
 import { useCoordinatorTargets } from "./useCoordinatorTargets.js";
 import { isUsableAgentId, shouldSwitchPaneOnCardPress } from "../shared/card-pane.js";
+import { paneAction } from "../shared/pane-action.js";
 import { useCardPaneRoute } from "./useCardPaneRoute.js";
 import { useConfirmBoxPane } from "./useConfirmBoxPane.js";
-import { findReplacement } from "./usePaneReplacedBy.js";
 import { QuestionAnswer } from "./QuestionAnswer.js";
 import { UfcBar, UiFinalCheckCard } from "./UiFinalCheckCard.js";
 import { useUfcFlow } from "./useUfcFlow.js";
@@ -971,56 +971,55 @@ export function ConfirmBoxView({
       });
   }, [paneCardId, paneUnread, paneItemKey, seenRpc, reload]);
   // 開いているカードが取り下げられたら、チャット欄ごと閉じる(2026-11-22 ユーザー「隠したカードの
-  // チャット欄が残る」)。箱に問い合わせ、代わりのカードがあればそこへ開き直し、無ければ閉じて知らせる。
-  // 一覧にまだ届いていないだけ(fresh)の間は待つ(読み込み中に勝手に閉じない)。
-  const paneGone = paneCardId !== null && data !== undefined && replyPaneItem === null;
-  const paneGoneRef = useRef<{ id: string; ts: number } | null>(null);
+  // チャット欄が残る」)。判定の軸は**箱の答え(`hidden`)だけ**: 一覧から消えただけ(読み込み中・一覧の遅れ)では
+  // 閉じず、送信も止めない。閉じる/移る/そのままは純粋関数 `paneAction` に置き、試験で直接確かめる。
+  const [takenDownId, setTakenDownId] = useState<string | null>(null);
   useEffect(() => {
-    if (!paneCardId || !paneGone) {
-      if (!paneCardId) paneGoneRef.current = null;
-      return;
-    }
-    // 同じカードでは5秒に1回だけ問い合わせる(箱がまだ hide を書いていない・読めなかった時に止めず、
-    // 一覧の更新のたびに叩き続けもしない)。
-    const asked = paneGoneRef.current;
-    if (asked?.id === paneCardId && Date.now() - asked.ts < 5000) return;
-    paneGoneRef.current = { id: paneCardId, ts: Date.now() };
+    if (!paneCardId) return;
     let alive = true;
-    cardChatList({ id: paneCardId, key: paneItemKey ?? undefined })
-      .then((r) => {
-        if (!alive) return null;
-        // 代わり: 箱の答え → 一覧の札(`reissued_from` / key の接頭辞)。
-        const next =
-          r.replacedBy ??
-          findReplacement(data?.items ?? [], { id: paneCardId, key: paneItemKey })?.id ??
-          null;
-        if (next) {
-          setNotice("取り下げ済みのカードでした。代わりのカードを開きました。");
-          openPane({ kind: "card", id: next });
-          return null;
-        }
-        // 箱が答えられず、一覧の札だけで代わりを見つけた場合は取り下げか未確か(一覧の遅れ)。
-        // 閉じずに空の欄だけ止めて、箱が答えを返すまで待つ。
-        if (!r.hidden) {
-          paneGoneRef.current = null;
-          return null;
-        }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let tries = 0;
+    const apply = (r: { hidden?: boolean; replacedBy?: string }) => {
+      if (!alive) return;
+      const action = paneAction(r);
+      if (action.kind === "open") {
+        setTakenDownId(null);
+        setNotice("取り下げ済みのカードでした。代わりのカードを開きました。");
+        openPane({ kind: "card", id: action.id });
+        return;
+      }
+      if (action.kind === "close") {
+        setTakenDownId(paneCardId);
         setNotice(
-          "このカードは取り下げ済みです。チャット欄を閉じました(新しい発言は総司令塔が受け取ります)。",
+          "このカードは取り下げ済みです。チャット欄を閉じました(新しい発言は、代わりのカードが無ければ総司令塔の受け箱へ回ります)。",
         );
         closePane();
-        return null;
-      })
-      .catch(() => {
-        // 読めなければ従来どおり開いたまま(止まったら次の一覧の更新でまた問い合わせる)。
-        if (alive) paneGoneRef.current = null;
-      });
+        return;
+      }
+      // 取り下げられていない。他のカードから開き直されない限り、次は一覧の更新でもう一度だけ確かめる。
+      setTakenDownId(null);
+      if (tries === 1) timer = setTimeout(check, 2000);
+    };
+    const check = () => {
+      timer = null;
+      if (!alive) return;
+      tries += 1;
+      cardChatList({ id: paneCardId, key: paneItemKey ?? undefined })
+        .then(apply)
+        .catch(() => {
+          // 読めなければ従来どおり開いたまま(次の一覧の更新でまた確かめる)。
+          setTakenDownId(null);
+        });
+    };
+    check();
     return () => {
       alive = false;
+      if (timer) clearTimeout(timer);
     };
-    // cardChatList / openPane / closePane は描画ごとに変わりうるので依存に入れない(同じカードで1回だけ)。
+    // cardChatList / openPane / closePane は描画ごとに変わりうるので依存に入れない。
+    // 一覧が届くたびに張り直し、カードが消えたら箱に聞き直す(2026-11-22 出口レビュー指摘1・7)。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [paneCardId, paneGone, paneItemKey, data]);
+  }, [paneCardId, paneItemKey, data]);
   const markSeen = useCallback(
     (id: string) => {
       const target = ufcItems.find((v) => v.id === id);
@@ -1091,7 +1090,7 @@ export function ConfirmBoxView({
   const paneEl = pane ? (
     <CardChatPane
       item={paneItem}
-      takenDown={paneGone}
+      takenDown={paneCardId !== null && takenDownId === paneCardId}
       agentId={paneAgentId}
       title={paneThreadTitle ?? undefined}
       colors={c}

@@ -228,6 +228,7 @@ import {
   cardReplyMarks,
   countAwaitingReply,
   cardExists,
+  forwardHiddenQuestion,
   hiddenReplacement,
   markQueuedFromPane,
   markSeen,
@@ -1992,14 +1993,21 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(cardChatAskRpc, async (input) => {
     try {
-      return askFromPane(
-        resolveConfirmBoxDir(),
-        { id: input.id, key: input.key },
+      const dir = resolveConfirmBoxDir();
+      const target = { id: input.id, key: input.key };
+      const asked = askFromPane(
+        dir,
+        target,
         input.text,
         input.target,
         Date.now(),
         input.queued === true,
       );
+      // 取り下げたカードで代わりが無ければ、台帳には書かず**総司令塔の受け箱へ回す**(2026-11-22 出口レビュー指摘4)。
+      if (!asked.ok && asked.hidden && !asked.replacedBy) {
+        return await forwardHiddenQuestion(dir, target, input.text);
+      }
+      return asked;
     } catch (error) {
       return { ok: false, message: sendErrorNotice(error) };
     }

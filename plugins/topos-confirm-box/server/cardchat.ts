@@ -26,6 +26,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isImageComment } from "../shared/card-pane.js";
+import { enqueueFromPane } from "./card-direct.js";
+import { readGeneralCoordinatorId } from "./coordinator-threads.js";
 
 const EVENTS_FILE = /^events-\d{6}\.jsonl$/;
 /** 旧形式(読み取りのみ・互換のため残す。新規の書き込みはしない)。 */
@@ -164,7 +166,7 @@ export function sayToCard(
   dir: string,
   target: CardChatTarget,
   text: string,
-): { ok: boolean; message: string } {
+): { ok: boolean; message: string; hidden?: boolean; replacedBy?: string | null } {
   const id = (target.id ?? "").trim().slice(0, ID_MAX);
   const key = (target.key ?? "").trim().slice(0, ID_MAX) || null;
   const clean = text.replace(/\s+/g, " ").trim().slice(0, TEXT_MAX);
@@ -172,7 +174,14 @@ export function sayToCard(
   if (!clean) return { ok: false, message: "空です" };
   // 取り下げたカードへは書かない(`askFromPane` と同じ理由。2026-11-22)。
   const replacement = hiddenReplacement(dir, { id, key: key ?? undefined });
-  if (replacement !== undefined) return { ok: false, message: hiddenRefusal(replacement) };
+  if (replacement !== undefined) {
+    return {
+      ok: false,
+      message: hiddenRefusal(replacement),
+      hidden: true,
+      replacedBy: replacement,
+    };
+  }
 
   const ts = Date.now();
   // 同じ項目に何度でも聞けるので、ms まで入れて一意にする(再起動をまたいでも衝突しない)。
@@ -226,7 +235,13 @@ export function askFromPane(
   agentId: string,
   now: number = Date.now(),
   queued = false,
-): { ok: boolean; message: string; replyId?: string } {
+): {
+  ok: boolean;
+  message: string;
+  replyId?: string;
+  hidden?: boolean;
+  replacedBy?: string | null;
+} {
   const id = (target.id ?? "").trim().slice(0, ID_MAX);
   const key = (target.key ?? "").trim().slice(0, ID_MAX) || null;
   const clean = text.trim().slice(0, PANE_TEXT_MAX);
@@ -235,8 +250,16 @@ export function askFromPane(
   if (!agentId.trim()) return { ok: false, message: "送り先がありません" };
   // 取り下げたカードへは書かない(2026-11-22 ユーザー「隠したカードのチャット欄が残る」)。
   // その質問は誰も読まない=迷子になるので、代わりのカードを伝えて送らせない。
+  // 代わりが無い時は呼び手(サーバー)が総司令塔の受け箱へ回すため、`hidden`/`replacedBy` を返す。
   const replacement = hiddenReplacement(dir, { id, key: key ?? undefined });
-  if (replacement !== undefined) return { ok: false, message: hiddenRefusal(replacement) };
+  if (replacement !== undefined) {
+    return {
+      ok: false,
+      message: hiddenRefusal(replacement),
+      hidden: true,
+      replacedBy: replacement,
+    };
+  }
   const replyId = `cbui-${id.slice(0, 120)}-${now}`.slice(0, REPLY_ID_MAX);
   appendLines(dir, chatsFile(), [
     {
@@ -601,17 +624,27 @@ export function hiddenCardIds(rows: readonly Record<string, unknown>[]): Set<str
   return hidden;
 }
 
-/** その id/key が取り下げたカードを指しているか。 */
+/**
+ * その id/key が取り下げたカードを指しているか。
+ *
+ * **id を優先する**: 同じ key のまま作り直されたカード(`hide` した旧カードと同じ key の新カード)を
+ * 旧カードと一緒に隠れ扱いにしてはいけない(作り直しが送れなくなる)。id で引けない時だけ key で引き、
+ * その key に当たる item が**すべて**隠れているときだけ真にする(2026-11-22 出口レビュー指摘2)。
+ */
 export function isHiddenTarget(
   rows: readonly Record<string, unknown>[],
   target: CardChatTarget,
 ): boolean {
   const hidden = hiddenCardIds(rows);
   if (hidden.size === 0) return false;
-  return rows.some(
-    (r) =>
-      (r.t === "item" || !r.t) && hidden.has(field(r, "id")) && cardMatcher(targetKeys(target))(r),
-  );
+  const items = rows.filter((r) => r.t === "item" || !r.t);
+  const id = (target.id ?? "").trim();
+  if (id) {
+    const byId = items.filter((r) => field(r, "id") === id);
+    if (byId.length > 0) return byId.some((r) => hidden.has(field(r, "id")));
+  }
+  const byKey = items.filter(cardMatcher(targetKeys({ id: "", key: target.key })));
+  return byKey.length > 0 && byKey.every((r) => hidden.has(field(r, "id")));
 }
 
 /**
@@ -629,8 +662,13 @@ export function replacementOf(
   if (byReissue) return field(byReissue, "id") || null;
   const key = (oldKey ?? "").trim();
   if (!key) return null;
-  const same = items.filter((r) => field(r, "id") !== oldId && field(r, "key") === key);
-  const prefix = items.filter((r) => {
+  // 代わりは**旧カードより後に出たカード**だけ(短い key の旧カードは後から作られた長い key の
+  // 下位になっただけ、という拾い違いを防ぐ。2026-11-22 出口レビュー指摘6)。
+  const at = rows.findIndex((r) => (r.t === "item" || !r.t) && field(r, "id") === oldId);
+  const later = at >= 0 ? rows.slice(at + 1) : rows;
+  const candidates = later.filter((r) => (r.t === "item" || !r.t) && !hidden.has(field(r, "id")));
+  const same = candidates.filter((r) => field(r, "id") !== oldId && field(r, "key") === key);
+  const prefix = candidates.filter((r) => {
     const k = field(r, "key");
     return field(r, "id") !== oldId && k.length > key.length && k.startsWith(`${key}-`);
   });
@@ -646,19 +684,97 @@ export function hiddenReplacement(
 ): string | null | undefined {
   const rows = preRead ?? boxRows(dir);
   if (!isHiddenTarget(rows, target)) return undefined;
-  const id = (target.id ?? "").trim();
   // 画面の URL(`?card=`)は id だけなので、消えたカードでは key が渡ってこない。key の接頭辞で
   // 代わりを引けるよう、台帳の行からそのカード自身の key を補う(2026-11-22)。
-  const own = rows.find((r) => (r.t === "item" || !r.t) && field(r, "id") === id);
+  // key だけで指した欄(`?card=` なし)も、隠れていると確定した item の id を主に使う。
+  const items = rows.filter((r) => r.t === "item" || !r.t);
+  const hidden = hiddenCardIds(rows);
+  const own =
+    items.find((r) => field(r, "id") === (target.id ?? "").trim()) ??
+    items.find((r) => hidden.has(field(r, "id")) && cardMatcher(targetKeys(target))(r));
+  const id = own ? field(own, "id") : (target.id ?? "").trim();
   const key = target.key ?? (own ? field(own, "key") || null : null);
   return replacementOf(rows, id, key);
+}
+
+/**
+ * 代わりのカードが無い時に、取り下げたカードへの発言を回す先(総司令塔スレの agent ID)。
+ * 正本は起こしデーモンと同じ `domains/general/coordinator_id`(`readGeneralCoordinatorId`)。
+ */
+export function coordinatorDestFor(
+  read: () => string | null = readGeneralCoordinatorId,
+): string | null {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 取り下げたカード(代わりが無い)への発言を、総司令塔の受け箱へ回す本文。
+ * どのカードのどの発言かが分かるようにする(受け箱では CardChatPane の吹き出しが無い)。
+ */
+export function hiddenForwardText(
+  target: CardChatTarget,
+  id: string,
+  subject: string,
+  text: string,
+): string {
+  const title = subject ? `「${subject}」` : "";
+  return `[確認箱] 取り下げたカード(${id}${title})のチャット欄に発言が来ました: ${text}`;
 }
 
 /** 取り下げたカードへ送ろうとした時の案内。代わりがあればそこへ、無ければ総司令塔へ。 */
 export function hiddenRefusal(replacement: string | null): string {
   return replacement
     ? `このカードは取り下げ済みです。代わりのカード(${replacement})のチャット欄から送ってください。`
-    : "このカードは取り下げ済みです。送っても誰も読みません(新しい発言は総司令塔が受け取ります)。";
+    : "このカードは取り下げ済みです。代わりのカードが無いので、発言は総司令塔の受け箱へ回します。";
+}
+
+/**
+ * 取り下げたカード(代わりが無い)への発言を、書かずに総司令塔の受け箱へ積む。
+ * 実際に積めた時だけ ok を返す(積めなければ「回しました」と嘘を言わない。2026-11-22 出口レビュー指摘4)。
+ */
+export async function forwardHiddenQuestion(
+  dir: string,
+  target: CardChatTarget,
+  text: string,
+  deps: {
+    readCoordinator?: () => string | null;
+    enqueue?: (input: { dest: string; text: string }) => Promise<boolean>;
+  } = {},
+): Promise<{ ok: boolean; message: string }> {
+  const dest = coordinatorDestFor(deps.readCoordinator);
+  if (!dest) {
+    return {
+      ok: false,
+      message: "このカードは取り下げ済みです。総司令塔の宛先が読めないので送れませんでした。",
+    };
+  }
+  const rows = boxRows(dir);
+  const id = (target.id ?? "").trim();
+  const own =
+    rows.find((r) => (r.t === "item" || !r.t) && field(r, "id") === id) ??
+    rows.find(
+      (r) =>
+        (r.t === "item" || !r.t) &&
+        hiddenCardIds(rows).has(field(r, "id")) &&
+        field(r, "key") === (target.key ?? "").trim(),
+    );
+  const subject = own ? field(own, "subject") : "";
+  const enqueue = deps.enqueue ?? enqueueFromPane;
+  const ok = await enqueue({
+    dest,
+    text: hiddenForwardText(target, id || (own ? field(own, "id") : ""), subject, text.trim()),
+  });
+  return ok
+    ? { ok: true, message: "このカードは取り下げ済みでした。発言は総司令塔の受け箱へ回しました。" }
+    : {
+        ok: false,
+        message:
+          "このカードは取り下げ済みです。総司令塔の受け箱へ回せませんでした。総司令塔のスレへ直接送ってください。",
+      };
 }
 
 export function readCardChat(
