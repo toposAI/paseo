@@ -500,6 +500,19 @@ describe("usage that could not be read", () => {
     ]);
   });
 
+  it("keeps another source's kept account while only this source has answered", () => {
+    const codexKept: UsageReportEntry = { ...codex, fetchedAt: "2026-10-30T09:00:00.000Z" };
+    const current: UsageReportEntry = { ...claude, fetchedAt: "2026-10-30T11:59:00.000Z" };
+    const prefs = {
+      ...preferences(null),
+      lastGoodByHost: withLastGood(codexKept).lastGoodByHost,
+    };
+
+    expect(
+      resolvePinnedUsage([current], prefs, now, HOST).map((source) => source.sourceId),
+    ).toEqual(["claude", "codex"]);
+  });
+
   it("shows nothing at all before any report has arrived", () => {
     expect(splitPinnedUsageRows(resolvePinnedUsage([], preferences(null), now), [])).toEqual([]);
   });
