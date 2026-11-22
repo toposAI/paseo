@@ -526,7 +526,9 @@ describe("usage that could not be read", () => {
     ]);
   });
 
-  it("keeps another source's kept account while only this source has answered", () => {
+  it("drops another source's kept account once the host has answered, even if it is pinned", () => {
+    // A pin saved by an older build can name a source the user never chose; its hours-old numbers
+    // must not sit beside the answering account with "not updating".
     const codexKept: UsageReportEntry = { ...codex, fetchedAt: "2026-10-30T09:00:00.000Z" };
     const current: UsageReportEntry = { ...claude, fetchedAt: "2026-10-30T11:59:00.000Z" };
     const prefs = {
@@ -537,9 +539,9 @@ describe("usage that could not be read", () => {
       lastGoodByHost: withLastGood(codexKept).lastGoodByHost,
     };
 
-    expect(
-      resolvePinnedUsage([current], prefs, now, HOST).map((source) => source.sourceId),
-    ).toEqual(["claude", "codex"]);
+    const sources = resolvePinnedUsage([current], prefs, now, HOST);
+    expect(sources.map((source) => source.sourceId)).toEqual(["claude"]);
+    expect(sources.every((source) => source.staleAgo === undefined)).toBe(true);
   });
 
   it("shows nothing at all before any report has arrived", () => {
