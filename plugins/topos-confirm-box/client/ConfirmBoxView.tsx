@@ -999,6 +999,12 @@ export function ConfirmBoxView({
           openPane({ kind: "card", id: next });
           return null;
         }
+        // 箱が答えられず、一覧の札だけで代わりを見つけた場合は取り下げか未確か(一覧の遅れ)。
+        // 閉じずに空の欄だけ止めて、箱が答えを返すまで待つ。
+        if (!r.hidden) {
+          paneGoneRef.current = null;
+          return null;
+        }
         setNotice(
           "このカードは取り下げ済みです。チャット欄を閉じました(新しい発言は総司令塔が受け取ります)。",
         );

@@ -646,7 +646,12 @@ export function hiddenReplacement(
 ): string | null | undefined {
   const rows = preRead ?? boxRows(dir);
   if (!isHiddenTarget(rows, target)) return undefined;
-  return replacementOf(rows, (target.id ?? "").trim(), target.key ?? null);
+  const id = (target.id ?? "").trim();
+  // 画面の URL(`?card=`)は id だけなので、消えたカードでは key が渡ってこない。key の接頭辞で
+  // 代わりを引けるよう、台帳の行からそのカード自身の key を補う(2026-11-22)。
+  const own = rows.find((r) => (r.t === "item" || !r.t) && field(r, "id") === id);
+  const key = target.key ?? (own ? field(own, "key") || null : null);
+  return replacementOf(rows, id, key);
 }
 
 /** 取り下げたカードへ送ろうとした時の案内。代わりがあればそこへ、無ければ総司令塔へ。 */

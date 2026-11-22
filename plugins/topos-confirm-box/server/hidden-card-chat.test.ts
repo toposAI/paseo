@@ -131,6 +131,14 @@ describe("hide したカードのチャット欄", () => {
     assert.match(hiddenRefusal(null), /総司令塔/);
   });
 
+  it("key を渡されなくても(画面の ?card= は id だけ)、カード自身の key から代わりを引く", () => {
+    const dir = newDir();
+    item(dir, "old9", "ui-waiting-summary-20261121-0");
+    item(dir, "new9", "ui-waiting-summary-20261121-0-040b128e");
+    append(dir, { t: "hide", id: "old9", ts: Date.now() });
+    assert.equal(hiddenReplacement(dir, { id: "old9" }), "new9");
+  });
+
   it("reissued_from でも代わりを引く(先に作られたものより reissued_from を優先)", () => {
     const dir = newDir();
     item(dir, "old2", "k5");
