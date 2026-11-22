@@ -104,7 +104,17 @@ describe("resolvePinnedUsage", () => {
       ["claude:default/five-hour", "31%"],
       ["claude:default/weekly", "80%"],
       ["claude:work/weekly", "90%"],
-      ["codex:default/weekly", "12%"],
+    ]);
+  });
+
+  it("shows no source the user did not pin, besides Claude's defaults", () => {
+    const opencode = report({
+      sourceId: "opencode-go-key",
+      sourceLabel: "OpenCode Go",
+      windows: [{ id: "monthly", label: "Monthly", usedPct: 6, summary: true }],
+    });
+    expect(windows([claude, codex, opencode], preferences(null)).map((i) => i.key)).toEqual([
+      "claude:default/five-hour",
     ]);
   });
 
@@ -117,7 +127,6 @@ describe("resolvePinnedUsage", () => {
     ).toEqual(["claude:default/weekly"]);
     expect(windows(reports, preferences(null)).map((item) => item.key)).toEqual([
       "claude:default/five-hour",
-      "codex:default/weekly",
     ]);
   });
 
@@ -188,7 +197,6 @@ describe("resolvePinnedUsage", () => {
     expect(windows([marked, codex], preferences(null)).map((item) => item.key)).toEqual([
       "claude:default/five-hour",
       "claude:default/weekly",
-      "codex:default/weekly",
     ]);
   });
 
@@ -198,7 +206,7 @@ describe("resolvePinnedUsage", () => {
       sourceLabel: "OpenCode Go",
       windows: [{ id: "rolling", label: "Rolling", shortLabel: "", usedPct: 21 }],
     });
-    const items = windows([opencode], preferences(null));
+    const items = windows([opencode], preferences([{ sourceId: "opencode", windowId: "rolling" }]));
 
     expect(items.map((item) => item.shortLabel)).toEqual([""]);
   });
@@ -278,7 +286,12 @@ it("splits the sidebar summary into one line per provider, Claude first", () => 
     windows: [{ id: "weekly", label: "Weekly", usedPct: 40, summary: true }],
   });
   const reports = [opencode, claude, family];
-  const rows = splitPinnedUsageRows(resolvePinnedUsage(reports, preferences(null)), reports);
+  const pinned = preferences([
+    { sourceId: "claude", windowId: "weekly" },
+    { sourceId: "opencode-go-key", windowId: "weekly" },
+    { sourceId: "opencode-go-family", windowId: "weekly" },
+  ]);
+  const rows = splitPinnedUsageRows(resolvePinnedUsage(reports, pinned), reports);
 
   expect(rows.map((row) => [row.title, row.sources.length])).toEqual([
     ["Claude", 1],
@@ -295,7 +308,11 @@ it("keeps only the 5h and weekly windows on the sidebar lines", () => {
       { id: "monthly", label: "Monthly", usedPct: 30, summary: true },
     ],
   });
-  const rows = splitPinnedUsageRows(resolvePinnedUsage([opencode], preferences(null)), [opencode]);
+  const pinned = preferences([
+    { sourceId: "opencode-go-key", windowId: "weekly" },
+    { sourceId: "opencode-go-key", windowId: "monthly" },
+  ]);
+  const rows = splitPinnedUsageRows(resolvePinnedUsage([opencode], pinned), [opencode]);
   const shown = rows.flatMap((row) => row.sources).flatMap((source) => source.windows);
   expect(shown.map((window) => window.shortLabel)).toEqual(["wk"]);
 });
@@ -306,7 +323,8 @@ it("keeps a source that pins only its monthly window, so OpenCode Go still gets 
     sourceLabel: "OpenCode Go",
     windows: [{ id: "monthly", label: "Monthly", usedPct: 50, summary: true }],
   });
-  const rows = splitPinnedUsageRows(resolvePinnedUsage([opencode], preferences(null)), [opencode]);
+  const pinned = preferences([{ sourceId: "opencode-go-key", windowId: "monthly" }]);
+  const rows = splitPinnedUsageRows(resolvePinnedUsage([opencode], pinned), [opencode]);
   const shown = rows.flatMap((row) => row.sources).flatMap((source) => source.windows);
   expect(rows.map((row) => row.title)).toEqual(["OpenCode Go"]);
   expect(shown.map((window) => window.percentText)).toEqual(["50%"]);
@@ -420,7 +438,15 @@ describe("usage that could not be read", () => {
       windows: [{ id: "weekly", label: "Weekly", shortLabel: "wk", usedPct: 12, summary: true }],
     });
     const rows = splitPinnedUsageRows(
-      resolvePinnedUsage([failed, opencode], preferences(null), now, HOST),
+      resolvePinnedUsage(
+        [failed, opencode],
+        preferences([
+          { sourceId: "claude", windowId: "five-hour" },
+          { sourceId: "opencode", windowId: "weekly" },
+        ]),
+        now,
+        HOST,
+      ),
       [failed, opencode],
     );
 
@@ -504,7 +530,10 @@ describe("usage that could not be read", () => {
     const codexKept: UsageReportEntry = { ...codex, fetchedAt: "2026-10-30T09:00:00.000Z" };
     const current: UsageReportEntry = { ...claude, fetchedAt: "2026-10-30T11:59:00.000Z" };
     const prefs = {
-      ...preferences(null),
+      ...preferences([
+        { sourceId: "claude", windowId: "five-hour" },
+        { sourceId: "codex", windowId: "weekly" },
+      ]),
       lastGoodByHost: withLastGood(codexKept).lastGoodByHost,
     };
 

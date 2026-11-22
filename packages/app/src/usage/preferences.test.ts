@@ -108,7 +108,11 @@ it("default sidebar windows are pinned on cards and the first toggle removes onl
     { sourceId: "claude", windowId: "weekly" },
     { sourceId: "codex", windowId: "five_hour" },
   ];
-  for (const pin of pins) expect(isUsagePinned(DEFAULT_USAGE_PREFERENCES, pin, reports)).toBe(true);
+  for (const pin of pins.slice(0, 2)) {
+    expect(isUsagePinned(DEFAULT_USAGE_PREFERENCES, pin, reports)).toBe(true);
+  }
+  // Another source is not shown until the user pins it.
+  expect(isUsagePinned(DEFAULT_USAGE_PREFERENCES, pins[2]!, reports)).toBe(false);
   const changed = toggleUsagePin({
     preferences: DEFAULT_USAGE_PREFERENCES,
     pin: pins[1]!,
@@ -116,12 +120,11 @@ it("default sidebar windows are pinned on cards and the first toggle removes onl
   });
   expect(isUsagePinned(changed, pins[1]!, reports)).toBe(false);
   expect(isUsagePinned(changed, pins[0]!, reports)).toBe(true);
-  expect(isUsagePinned(changed, pins[2]!, reports)).toBe(true);
-  const empty = toggleUsagePin({
-    preferences: toggleUsagePin({ preferences: changed, pin: pins[0]!, reports }),
-    pin: pins[2]!,
-    reports,
-  });
+  // Turning one Claude window off and on again must not bring back a source nobody pinned.
+  expect(isUsagePinned(changed, pins[2]!, reports)).toBe(false);
+  const again = toggleUsagePin({ preferences: changed, pin: pins[1]!, reports });
+  expect(again.pins).toEqual([pins[0], pins[1]]);
+  const empty = toggleUsagePin({ preferences: changed, pin: pins[0]!, reports });
   const restored = UsagePreferencesSchema.parse(JSON.parse(JSON.stringify(empty)));
   for (const pin of pins) expect(isUsagePinned(restored, pin, reports)).toBe(false);
 });
