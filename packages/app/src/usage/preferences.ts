@@ -271,8 +271,9 @@ export function resolveLastGood(
 
 /**
  * Only these sources show before the user pins anything. The first edit snapshots the defaults, so
- * any other source listed here would stay pinned after the user toggled Claude off and on again and
- * appear next to the window they chose (2026-11-22: OpenCode Go's monthly lines).
+ * a source added here would stay pinned after the user toggled Claude off and on again and appear
+ * next to the window they chose (2026-11-22: OpenCode Go's monthly lines). Other sources show once
+ * the user pins one of their windows.
  */
 const DEFAULT_PINNED_SOURCE_IDS: ReadonlySet<string> = new Set(["claude"]);
 
