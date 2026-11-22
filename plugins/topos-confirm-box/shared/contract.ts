@@ -258,6 +258,24 @@ export const boxSignalRpc = defineRpc({
 });
 export type BoxSignalOutput = z.infer<typeof boxSignalRpc.output>;
 
+/**
+ * 2026-11-22 束ねJ-1: そのスレが「ユーザーが手動でアーカイブした壁打ち」(引退の印 `W<N>.retired`)か。
+ * 画面側(client bundle)は Node の fs を読めず、Paseo に状態を引く(`fetch_agent_request`=`refresh`)だけでも
+ * アーカイブが解けるので、開く前にサーバで判定する。`fallbackId` は次点(この欄に答えるスレ)。
+ */
+export const walltalkRetiredRpc = defineRpc({
+  name: "topos.confirmbox.retired",
+  input: z.object({
+    agentId: z.string(),
+    fallbackId: z.string().nullable(),
+  }),
+  output: z.object({
+    retired: z.boolean(),
+    fallbackRetired: z.boolean(),
+  }),
+});
+export type WalltalkRetiredInput = z.infer<typeof walltalkRetiredRpc.input>;
+
 // ---------------------------------------------------------------- RPC: 件数(バッジ用)
 
 /** バッジ用の軽い件数。一覧を3箇所(画面・サイドバー・ヘッダ)から引くと重いので分ける。 */

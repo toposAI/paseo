@@ -14,6 +14,12 @@ import { reportThreadTarget, resolveThreadTarget } from "./thread-target.js";
 /** スレを引く間の上限。引けなくても開くこと自体は止めない(全画面へ落とすだけ)。 */
 const LIST_TIMEOUT_MS = 3_000;
 export const READ_FAILED_NOTICE = "スレの状態を引けなかったので、全画面で開きました";
+/**
+ * 2026-11-22 束ねJ-1: ユーザーが手動でアーカイブした壁打ち(引退の印 `W<N>.retired` あり)は
+ * この画面から開かない。開くと Paseo 側でアーカイブが解けて復活する(ユーザー報告「中身のない壁打ち1」)。
+ */
+export const RETIRED_NOTICE =
+  "この壁打ちはアーカイブ済みです(引退の印)。開き直さないので、もう一度使うときは起動スクリプトで --revive を付けてください";
 
 /** 引いて確かめるスレ1件の状態。`archivedAt` が空なら開ける。 */
 export type AgentRead = DirectoryAgent | null;
@@ -101,6 +107,12 @@ export async function openThreadInPane(input: {
   onNotice?: (notice: string) => void;
   /** スレ1件の状態読み(テスト用)。既定は `readAgent`。 */
   readAgent?: (agentId: string) => Promise<AgentRead>;
+  /**
+   * 「開く相手のどれかが引退した壁打ちか」を先に確かめる(2026-11-22 束ねJ-1)。
+   * 引退の印はサーバ(`topos.confirmbox.retired`)で見る。**状態を引く前に**呼ぶ必要がある
+   * (`fetch_agent_request`=`refresh` 自体がアーカイブを解くため)。未指定なら確かめない。
+   */
+  checkRetired?: () => Promise<boolean>;
 }): Promise<ThreadTargetResult | null> {
   const { serverId, context, open, onFold, onNotice } = input;
   const read = input.readAgent ?? ((id: string) => readAgent(serverId, id));
@@ -173,6 +185,32 @@ export async function openThreadInPane(input: {
 
   const target = input.target ?? input.destination ?? null;
   if (!target) return null;
+  if (input.checkRetired && (await input.checkRetired())) {
+    // 引退の印がある=触らない(開く操作でも Paseo のアーカイブが解けることがある。実測:
+    // `refresh_agent_request` は必ず `unarchiveAgentState` を通る)。
+    // 宛先が引退済みなら、次の代わり(destination=この欄に答えるスレ)へ振り替える。
+    // 振り替え先も引退していれば開かない(止めすぎも、開き直しも避ける)。
+    const destination = input.destination ?? null;
+    if (destination && destination !== target) {
+      // 2026-11-22 出口レビュー2巡目 指摘1: 振り替え先も「生きている」と引けたときだけ開く。
+      // ここで archivedAt を見ないと、アーカイブ済みのスレを開き直して復活させてしまう
+      // (通常の道 `openThread` は `verify`→`resolveThreadTarget` で archivedAt を確かめている)。
+      const live = await read(destination);
+      if (live !== null && live.archivedAt == null) {
+        onNotice?.(RETIRED_NOTICE);
+        return openAs(destination, { agentId: destination, reason: "destination", notice: null });
+      }
+    }
+    console.warn("[Plugins] Confirm box thread target: walltalk-retired");
+    onNotice?.(RETIRED_NOTICE);
+    const result: ThreadTargetResult = {
+      agentId: null,
+      reason: "walltalk-retired",
+      notice: RETIRED_NOTICE,
+    };
+    reportThreadTarget(result);
+    return result;
+  }
   if (!serverId && !input.readAgent) {
     // 接続先が分からない。確かめられないので従来どおり開く(理由だけ出す)。
     console.warn("[Plugins] Confirm box thread target: host-unavailable");

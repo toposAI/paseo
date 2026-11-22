@@ -44,6 +44,7 @@ import {
   cardChatListRpc,
   judgmentBadgeCount,
   judgmentTabRows,
+  walltalkRetiredRpc,
 } from "../shared/contract.js";
 import {
   DONE_REASON,
@@ -1710,13 +1711,39 @@ function usePaneOpenThread({
   // 宛先の検証に使う司令塔のID。カードを開いている間だけ引く(スレ直接=カード無しでは不要)。
   const coordinators = useCoordinatorTargets(item !== null);
   const notice = useCallback((text: string) => void onNotice(text), [onNotice]);
+  // 引退した壁打ちの印はサーバ(`topos.confirmbox.retired`)で見る(2026-11-22 束ねJ-1)。
+  // 画面側(client bundle)は Node の fs を読めず、`fetch_agent_request`(=refresh)自体がアーカイブを解くので、
+  // 状態を引く前に止めなければならない。判定前(未取得・失敗)はどちらも触らない=止まる側(fail-closed)。
+  const retired = useRpc(walltalkRetiredRpc);
+  // 引退の判定は確認箱の表示中だけ覚える(相手が変わったら取り直すので、キーはスレID)。
+  const retiredChecked = useRef(new Map<string, boolean>());
   return useMemo(() => {
     if ((!agentId && !destination) || !openAgent) return undefined;
+    const next = destination && destination !== agentId ? destination : null;
+    const checkRetired = async (): Promise<boolean> => {
+      const ids = [agentId, next].filter((id): id is string => Boolean(id));
+      const on: string[] = [];
+      for (const id of ids) {
+        let flag = retiredChecked.current.get(id);
+        if (flag === undefined) {
+          let isRetired: boolean;
+          try {
+            isRetired = (await retired({ agentId: id, fallbackId: null })).retired;
+          } catch {
+            isRetired = true;
+          }
+          flag = isRetired;
+          retiredChecked.current.set(id, isRetired);
+        }
+        if (flag) on.push(id);
+      }
+      return on.length > 0;
+    };
     const input = {
       serverId: hosts.find((h) => h.status === "online")?.serverId ?? "",
       target: agentId,
       // 開くスレが閉じていて宛先が決まらないときの次点(この欄に答えるスレ)。
-      ...(destination && destination !== agentId ? { destination } : {}),
+      ...(next ? { destination: next } : {}),
       context: {
         currentPane,
         // 同じ相手なら主ペイン化するかは、**実際に開いた後**の宛先で判定する(`open-pane-thread.ts`)。
@@ -1730,6 +1757,7 @@ function usePaneOpenThread({
       open: openAgent,
       onFold,
       onNotice: notice,
+      checkRetired,
     };
     return () => void openThreadInPane(input);
   }, [
@@ -1744,6 +1772,8 @@ function usePaneOpenThread({
     coordinators,
     hosts,
     notice,
+    retired,
+    retiredChecked,
   ]);
 }
 

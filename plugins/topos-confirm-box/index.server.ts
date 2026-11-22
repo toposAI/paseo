@@ -50,6 +50,7 @@ import {
   priorityMoveRpc,
   prioritySayRpc,
   priorityStandingRpc,
+  walltalkRetiredRpc,
   windowBInstructionsRpc,
   REJECT_CHOICE,
 } from "./shared/contract.js";
@@ -130,6 +131,7 @@ import {
   resolveBadgeCounter,
 } from "./server/presentable-count.js";
 import { cachedWindowBRunner, resolveWindowBRunner } from "./server/windowb-instructions.js";
+import { isRetiredWalltalk } from "./server/walltalk-retired.js";
 import {
   childThreadsArchiveRpc,
   childThreadsListRpc,
@@ -918,6 +920,13 @@ export default function contribute(server: PluginServerContext) {
   const windowBRunner = cachedWindowBRunner(resolveWindowBRunner());
 
   server.handle(windowBInstructionsRpc, async (input) => windowBRunner(input.limit));
+
+  // 2026-11-22 束ねJ-1: 開く前に「引退した壁打ちか」を返す。**Paseo へ状態を引かない**
+  // (`fetch_agent_request` 自体がアーカイブを解くため)。記録はファイル直読み。
+  server.handle(walltalkRetiredRpc, async (input) => ({
+    retired: isRetiredWalltalk(input.agentId),
+    fallbackRetired: input.fallbackId === null ? false : isRetiredWalltalk(input.fallbackId),
+  }));
 
   server.handle(confirmBoxCountRpc, async (input, ctx) => {
     // 再起動直後(判断カードの行がまだ無い)でも自動出題を始める。2回目以降は何もしない。

@@ -20,7 +20,12 @@ export type ThreadTargetReason =
   /** 宛先(投函元)が閉じているので、この欄に答えるスレ(親)へ戻した(2026-10-27 あとから追加)。 */
   | "destination"
   /** 宛先が一覧に無く、振り替え先も無い(全画面で開く)。 */
-  | "no-live-thread";
+  | "no-live-thread"
+  /**
+   * 2026-11-22 束ねJ-1: 宛先がユーザーに手動でアーカイブされた壁打ち(引退の印あり)。
+   * 開くと Paseo 側でアーカイブが解けて復活するので、開かずに説明だけ出す。
+   */
+  | "walltalk-retired";
 
 /** `PaseoApi.agents.list()` で見つけたスレ(読む所だけ緩く持つ)。 */
 export interface DirectoryAgent {
