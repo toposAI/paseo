@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { WINDOW_B_JOB_STATE, type WindowBInstructionsOutput } from "./contract.js";
+import { WINDOW_B_JOB_STATE, WINDOW_B_KIND, type WindowBInstructionsOutput } from "./contract.js";
 import {
   jobChildStateText,
   jobCountLabel,
@@ -13,8 +13,11 @@ import {
   SORT_MODES,
   SORT_STORAGE_KEY,
   saveStoredSort,
+  sortHint,
   sortLabel,
+  sortNote,
   visibleJobs,
+  visibleRows,
 } from "./windowb-instructions.js";
 
 function job(key: string, state: string, count = 1, extra: Record<string, unknown> = {}) {
@@ -164,6 +167,55 @@ test("同じ時刻どうしはサーバの並びを崩さない", () => {
       sort,
     );
   }
+});
+
+function item(key: string, at: number | undefined, extra: Record<string, unknown> = {}) {
+  return {
+    key,
+    at,
+    atText: "11/09 10:00",
+    kind: WINDOW_B_KIND.working,
+    alert: null,
+    warn: null,
+    ...extra,
+  };
+}
+
+function itemData(items: unknown[]) {
+  return {
+    items,
+    total: items.length,
+    alerts: 0,
+    warns: 0,
+  } as unknown as WindowBInstructionsOutput;
+}
+
+test("仕事の行が無い古いサーバ(指示の行)でも、既定は新しい順・古い順は逆", () => {
+  const d = itemData([item("a", 100), item("b", 300), item("c", 200)]);
+  assert.deepEqual(
+    visibleRows(d, "active").map((r) => r.key),
+    ["b", "c", "a"],
+  );
+  assert.deepEqual(
+    visibleRows(d, "active", "oldest").map((r) => r.key),
+    ["a", "c", "b"],
+  );
+});
+
+test("指示の行は at が欠けても落ちず、一番古い側に置く(一時的な順が崩れない)", () => {
+  const d = itemData([item("a", 100), item("x", undefined), item("b", 300)]);
+  assert.deepEqual(
+    visibleRows(d, "active").map((r) => r.key),
+    ["b", "a", "x"],
+  );
+});
+
+test("状態順の説明は、仕事の行でも指示の行でも当てはまる文にする", () => {
+  const hint = sortHint("status");
+  assert.ok(!hint.includes("ユーザー待ち"), "指示の行(rowOrder)には無い語を出さない");
+  assert.equal(sortNote("status"), null);
+  assert.ok((sortNote("newest") ?? "").includes("状態順"));
+  assert.ok((sortNote("oldest") ?? "").includes("状態順"));
 });
 
 test("並びの名前は日本語の3つ", () => {

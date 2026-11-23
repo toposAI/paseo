@@ -86,7 +86,8 @@ export function visibleRows(
       : sortBy(
           data.items,
           sort,
-          (r) => r.at,
+          // 行に出す日時(`atText`)の元と同じ。欠け・0 は「一番古い」(jobAt と同じ規約)。
+          (r) => (typeof r.at === "number" && r.at > 0 ? r.at : 0),
           () => 0,
         );
   return filterByMode(rows, mode);
@@ -122,8 +123,9 @@ function rank(row: {
 
 /**
  * 一覧のうち何件を出しているか。上限で切ったと分からないと「出ている範囲で赤が無い」と読み違える。
- * 注意書き全体を最大2行に収めるため、長い説明は添えず1行に収まる長さにする(並び順の説明は
- * 見出しの要約「赤 N / 未登録 M」と、赤が先頭に来ること自体で足りる)。
+ * 注意書き全体を最大2行に収めるため、長い説明は添えず1行に収まる長さにする(並び順は既定が新しい順で
+ * 赤が先頭に固定で無いため、切り詰めの注記は「上位」= 先頭から何件か、と読める短い文に留め、
+ * 並びの説明は `sortNote` に任せる。2026-11-23)。
  */
 export function truncationNote(data: WindowBInstructionsOutput, omitTotal = false): string | null {
   if (data.total <= data.items.length) return null;
@@ -525,8 +527,23 @@ export function sortLabel(mode: SortMode): string {
 /** 並びの選択肢の説明(押したときに何が起きるかを1行で)。 */
 export function sortHint(mode: SortMode): string {
   if (mode === "oldest") return "指示した時刻の古い順";
-  if (mode === "status") return "止まっている → ユーザー待ち → 進行中 → 済み";
+  if (mode === "status") return statusHint;
   return "指示した時刻の新しい順";
+}
+
+/**
+ * 状態順の説明。並べ方の元が経路で違う(仕事の行=止まっている/ユーザー待ち/…、仕事の行が無い古いサーバ=
+ * 赤/判断待ち/… の `rowOrder`)ので、どちらの経路でも正しい文にする(2026-11-23 出口レビュー指摘2)。
+ */
+const statusHint = "赤・止まっているものが上";
+
+/**
+ * 並び替えで、赤(alert)の行と止まっている行が先頭の並びに埋もれるときに出す注記。
+ * 既定(新しい順/古い順)だけの注記。状態順は赤・止まっているが上に来るので null。
+ */
+export function sortNote(sort: SortMode): string | null {
+  if (sort === "status") return null;
+  return "赤・止まっている指示は「状態順」で上に出ます";
 }
 
 /** 知らない値・壊れた値は既定(新しい順)へ倒す。 */
