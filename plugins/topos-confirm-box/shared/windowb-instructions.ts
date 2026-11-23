@@ -71,12 +71,25 @@ export function headCountText(
   return parts.length > 0 ? parts.join(" / ") : null;
 }
 
-/** 見せ方に合わせた一覧の行(取得前は空)。 */
+/**
+ * 見せ方に合わせた一覧の行(取得前は空)。既定は新しい順。状態順のときは `rowOrder`(赤 → 判断待ち …)を使う。
+ */
 export function visibleRows(
   data: WindowBInstructionsOutput | null,
   mode: ListMode,
+  sort: SortMode = "newest",
 ): WindowBInstruction[] {
-  return data ? filterByMode(rowOrder(data.items), mode) : [];
+  if (!data) return [];
+  const rows =
+    sort === "status"
+      ? rowOrder(data.items)
+      : sortBy(
+          data.items,
+          sort,
+          (r) => r.at,
+          () => 0,
+        );
+  return filterByMode(rows, mode);
 }
 
 /** 一覧の並び。赤 → 判断待ち → 未登録 → その他 → 完了。同じ群の中は Python の並びのまま(安定ソート)。 */
@@ -465,18 +478,107 @@ export function jobStateRank(state: string): number {
 
 /**
  * 見せ方に合わせた仕事の行。既定(active)は済みを隠し、下の「済み(n)」ボタンで済みだけを見せる。
- * 並びは状態の順(サーバの並びが崩れていても画面で直す)。
+ * 並びは `sort`(既定=新しい順)。状態順のときはサーバの並びが崩れていても画面で直す。
  */
-export function visibleJobs(data: WindowBInstructionsOutput | null, mode: ListMode): WindowBJob[] {
+export function visibleJobs(
+  data: WindowBInstructionsOutput | null,
+  mode: ListMode,
+  sort: SortMode = "newest",
+): WindowBJob[] {
   const jobs = data?.jobs;
   if (!jobs) return [];
-  return jobs
-    .filter((j) =>
+  return sortBy(
+    jobs.filter((j) =>
       mode === "active" ? j.state !== WINDOW_B_JOB_STATE.done : j.state === WINDOW_B_JOB_STATE.done,
-    )
-    .map((j, i) => ({ j, i }))
-    .sort((a, b) => jobStateRank(a.j.state) - jobStateRank(b.j.state) || a.i - b.i)
-    .map((x) => x.j);
+    ),
+    sort,
+    (j) => jobAt(j),
+    (j) => jobStateRank(j.state),
+  );
+}
+
+/**
+ * 仕事の行の「指示した時刻」。行に出す日時(`atText`)と同じ元を使う(並びと表示を食い違わせない)。
+ * 古い台帳の行は `at` が欠けるので、束ねた指示の最も古い時刻で代用し、それも無ければ 0(=一番古い)。
+ */
+export function jobAt(job: { at?: number; children?: readonly { at?: number }[] }): number {
+  if (typeof job.at === "number" && job.at > 0) return job.at;
+  const kids = (job.children ?? [])
+    .map((c) => c.at)
+    .filter((t): t is number => typeof t === "number" && t > 0);
+  return kids.length > 0 ? Math.min(...kids) : 0;
+}
+
+/** 一覧の並び。newest=指示した時刻の新しい順 / oldest=古い順 / status=状態の順(同状態は元の順)。 */
+export type SortMode = "newest" | "oldest" | "status";
+
+/** 並びの選択肢(画面の切り替えに出す順)。 */
+export const SORT_MODES: readonly SortMode[] = ["newest", "oldest", "status"];
+
+/** 並びの名前(切り替えのボタンと、読み上げ)。 */
+export function sortLabel(mode: SortMode): string {
+  if (mode === "oldest") return "古い順";
+  if (mode === "status") return "状態順";
+  return "新しい順";
+}
+
+/** 並びの選択肢の説明(押したときに何が起きるかを1行で)。 */
+export function sortHint(mode: SortMode): string {
+  if (mode === "oldest") return "指示した時刻の古い順";
+  if (mode === "status") return "止まっている → ユーザー待ち → 進行中 → 済み";
+  return "指示した時刻の新しい順";
+}
+
+/** 知らない値・壊れた値は既定(新しい順)へ倒す。 */
+export function asSortMode(value: unknown): SortMode {
+  return SORT_MODES.includes(value as SortMode) ? (value as SortMode) : "newest";
+}
+
+/** 選んだ並びを覚える端末の置き場。 */
+export const SORT_STORAGE_KEY = "topos.windowb.instructions.sort";
+
+/** localStorage のうち使う2つ(試験で偽物を渡せるよう形だけ縛る)。 */
+export interface SortStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+/** 覚えた並びを読む。Storage が無い・読めない・知らない値なら既定(新しい順)。 */
+export function loadStoredSort(storage: SortStorage | null | undefined): SortMode {
+  try {
+    return asSortMode(storage?.getItem(SORT_STORAGE_KEY));
+  } catch {
+    return "newest";
+  }
+}
+
+/** 並びを覚える。書けないときは false(一覧はそのまま動かす)。 */
+export function saveStoredSort(storage: SortStorage | null | undefined, mode: SortMode): boolean {
+  try {
+    if (!storage) return false;
+    storage.setItem(SORT_STORAGE_KEY, mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 並べ替え。`time` は指示した時刻(epoch秒)、`rank` は状態順のときだけ使う序列。
+ * 同じ値どうしは元の並び(サーバの並び=安定)を保つ。
+ */
+function sortBy<T>(
+  rows: readonly T[],
+  sort: SortMode,
+  time: (row: T) => number,
+  rankOf: (row: T) => number,
+): T[] {
+  const keyed = rows.map((row, i) => ({ row, i }));
+  if (sort === "status") {
+    return keyed.sort((a, b) => rankOf(a.row) - rankOf(b.row) || a.i - b.i).map((x) => x.row);
+  }
+  const sign = sort === "oldest" ? 1 : -1;
+  return keyed.sort((a, b) => sign * (time(a.row) - time(b.row)) || a.i - b.i).map((x) => x.row);
 }
 
 /**

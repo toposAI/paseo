@@ -9,6 +9,11 @@ import {
   jobDoneButtonText,
   jobEmptyText,
   jobStateRank,
+  loadStoredSort,
+  SORT_MODES,
+  SORT_STORAGE_KEY,
+  saveStoredSort,
+  sortLabel,
   visibleJobs,
 } from "./windowb-instructions.js";
 
@@ -50,7 +55,7 @@ function data(jobs: unknown[], extra: Record<string, unknown> = {}) {
   } as unknown as WindowBInstructionsOutput;
 }
 
-test("visibleJobs は既定で済みを隠し、済みだけの表示にも切り替わる", () => {
+test("visibleJobs は既定で済みを隠し、済みだけの表示にも切り替わる(並びは既定=状態順)", () => {
   const d = data([
     job("w", WINDOW_B_JOB_STATE.working),
     job("d", WINDOW_B_JOB_STATE.done),
@@ -58,11 +63,11 @@ test("visibleJobs は既定で済みを隠し、済みだけの表示にも切�
     job("j", WINDOW_B_JOB_STATE.waiting),
   ]);
   assert.deepEqual(
-    visibleJobs(d, "active").map((j) => j.key),
+    visibleJobs(d, "active", "status").map((j) => j.key),
     ["s", "j", "w"],
   );
   assert.deepEqual(
-    visibleJobs(d, "done").map((j) => j.key),
+    visibleJobs(d, "done", "status").map((j) => j.key),
     ["d"],
   );
 });
@@ -75,9 +80,126 @@ test("visibleJobs はサーバの並びが崩れていても状態の順に直�
   ]);
   // 同じ状態の中では元の並びを保つ
   assert.deepEqual(
-    visibleJobs(d, "active").map((j) => j.key),
+    visibleJobs(d, "active", "status").map((j) => j.key),
     ["s", "w1", "w2"],
   );
+});
+
+// ---------------------------------------------------------------- 並び替え(2026-11-23)
+
+function threeJobs() {
+  // サーバの並び(状態順)と指示した時刻が食い違う形にして、どちらの規則が効いたか分かるようにする
+  return data([
+    job("s", WINDOW_B_JOB_STATE.stalled, 1, { at: 300 }),
+    job("w", WINDOW_B_JOB_STATE.working, 1, { at: 100 }),
+    job("j", WINDOW_B_JOB_STATE.waiting, 1, { at: 200 }),
+  ]);
+}
+
+test("並びの既定は新しい順(指示した時刻の新しいものが上)", () => {
+  const d = threeJobs();
+  assert.deepEqual(
+    visibleJobs(d, "active").map((j) => j.key),
+    ["s", "j", "w"],
+  );
+  assert.deepEqual(
+    visibleJobs(d, "active", "newest").map((j) => j.key),
+    ["s", "j", "w"],
+  );
+});
+
+test("古い順に切り替えると指示した時刻の古いものが上", () => {
+  assert.deepEqual(
+    visibleJobs(threeJobs(), "active", "oldest").map((j) => j.key),
+    ["w", "j", "s"],
+  );
+});
+
+test("状態順に切り替えると 止まっている → ユーザー待ち → 進行中 → 済み(同じ状態は元の順)", () => {
+  const d = data([
+    job("w2", WINDOW_B_JOB_STATE.working, 1, { at: 50 }),
+    job("d", WINDOW_B_JOB_STATE.done, 1, { at: 900 }),
+    job("w1", WINDOW_B_JOB_STATE.working, 1, { at: 10 }),
+    job("j", WINDOW_B_JOB_STATE.waiting, 1, { at: 1 }),
+    job("s", WINDOW_B_JOB_STATE.stalled, 1, { at: 2 }),
+  ]);
+  assert.deepEqual(
+    visibleJobs(d, "active", "status").map((j) => j.key),
+    ["s", "j", "w2", "w1"],
+  );
+  assert.deepEqual(
+    visibleJobs(d, "done", "status").map((j) => j.key),
+    ["d"],
+  );
+});
+
+test("at が欠けた仕事は束ねた指示の最も古い時刻で並べ、それも無ければ一番下", () => {
+  const d = data([
+    job("missing", WINDOW_B_JOB_STATE.working),
+    job("kids", WINDOW_B_JOB_STATE.working, 2, {
+      children: [{ key: "k1", at: 500 }, { key: "k2" }],
+    }),
+    job("has", WINDOW_B_JOB_STATE.working, 1, { at: 400 }),
+  ]);
+  assert.deepEqual(
+    visibleJobs(d, "active", "newest").map((j) => j.key),
+    ["kids", "has", "missing"],
+  );
+  assert.deepEqual(
+    visibleJobs(d, "active", "oldest").map((j) => j.key),
+    ["missing", "has", "kids"],
+  );
+});
+
+test("同じ時刻どうしはサーバの並びを崩さない", () => {
+  const d = data([
+    job("a", WINDOW_B_JOB_STATE.working, 1, { at: 100 }),
+    job("b", WINDOW_B_JOB_STATE.working, 1, { at: 100 }),
+    job("c", WINDOW_B_JOB_STATE.working, 1, { at: 100 }),
+  ]);
+  for (const sort of SORT_MODES) {
+    assert.deepEqual(
+      visibleJobs(d, "active", sort).map((j) => j.key),
+      ["a", "b", "c"],
+      sort,
+    );
+  }
+});
+
+test("並びの名前は日本語の3つ", () => {
+  assert.deepEqual(SORT_MODES.map(sortLabel), ["新しい順", "古い順", "状態順"]);
+});
+
+test("選んだ並びは端末に覚え、次に読むと残っている", () => {
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+  };
+  // 何も無いときは既定=新しい順
+  assert.equal(loadStoredSort(storage), "newest");
+  assert.equal(saveStoredSort(storage, "oldest"), true);
+  assert.equal(store.get(SORT_STORAGE_KEY), "oldest");
+  assert.equal(loadStoredSort(storage), "oldest");
+  assert.equal(saveStoredSort(storage, "status"), true);
+  assert.equal(loadStoredSort(storage), "status");
+});
+
+test("端末に書けない・読めない・知らない値のときは新しい順で落ちない", () => {
+  const broken = {
+    getItem() {
+      throw new Error("SecurityError");
+    },
+    setItem() {
+      throw new Error("QuotaExceededError");
+    },
+  };
+  assert.equal(loadStoredSort(undefined), "newest");
+  assert.equal(loadStoredSort(null), "newest");
+  assert.equal(loadStoredSort(broken), "newest");
+  assert.equal(saveStoredSort(broken, "oldest"), false);
+  const unknown = { getItem: () => "なにか", setItem: () => {} };
+  assert.equal(loadStoredSort(unknown), "newest");
 });
 
 test("古いサーバ(jobs が無い)では空を返し、items の表示を壊さない", () => {
