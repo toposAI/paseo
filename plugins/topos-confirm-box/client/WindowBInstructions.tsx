@@ -638,7 +638,7 @@ export function WindowBInstructionsPanel({ theme }: { theme: PluginTheme }) {
           mode: m,
           style: on ? [s.sortButton, s.sortButtonOn] : s.sortButton,
           textStyle: on ? s.sortTextOn : s.sortText,
-          // 押されている=選んでいる。button の役割では selected は読み上げに乗らないので pressed を使う。
+          // 押されている=選んでいる。RN Web がこの state を aria-selected/aria-pressed に載せる。
           state: { selected: on, pressed: on },
           label: `並び: ${sortLabel(m)}${on ? "(選択中)" : ""}。${sortHint(m)}`,
           labelShort: sortLabel(m),
@@ -655,8 +655,8 @@ export function WindowBInstructionsPanel({ theme }: { theme: PluginTheme }) {
   const headCount = hasJobs ? jobCountText(data) : headCountText(data, wide);
   // 仕事の行は limit で切らない(切ると「済み(n件)」の件数と行数が食い違う)ので、注記は従来の行だけ。
   const truncated: string | null = data && !hasJobs ? truncationNote(data, wide) : null;
-  // 新しい順/古い順では赤・止まっている行が上に出ないので、帯・見出しと別に1行で案内する(状態順では出さない)。
-  const sortNoteText = sortNote(sort);
+  // 指示の行の新しい順では赤が日時に関係なく先頭に来るので、帯・見出しと別に1行で案内する(他は出さない)。
+  const sortNoteText = sortNote(sort, hasJobs);
   const notice = panelNotice(data, error, truncated, s);
   const hiddenAuto = hiddenAutoText(data);
   const truncate = truncated ? <Text style={s.muted}>{truncated}</Text> : null;

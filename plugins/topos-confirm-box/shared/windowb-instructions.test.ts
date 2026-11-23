@@ -214,8 +214,48 @@ test("状態順の説明は、仕事の行でも指示の行でも当てはま�
   const hint = sortHint("status");
   assert.ok(!hint.includes("ユーザー待ち"), "指示の行(rowOrder)には無い語を出さない");
   assert.equal(sortNote("status"), null);
-  assert.ok((sortNote("newest") ?? "").includes("状態順"));
-  assert.ok((sortNote("oldest") ?? "").includes("状態順"));
+  // 指示の行の新しい順だけ赤が日時に関係なく先頭に来るので、その1行を添える(仕事の行・古い順は名前どおり)
+  assert.ok((sortNote("newest") ?? "").includes("先頭"));
+  assert.equal(sortNote("oldest"), null);
+  assert.equal(sortNote("newest", true), null);
+  assert.equal(sortNote("oldest", true), null);
+});
+
+test("新しい順でも、日時の古い赤の指示は赤で無い指示より先頭に出る(見出しの「赤 N」と食い違わせない)", () => {
+  const d = itemData([
+    item("plain-new", 900),
+    item("alert-old", 100, { alert: "未確認" }),
+    item("plain-mid", 500),
+    item("alert-mid", 300, { alert: "未確認" }),
+  ]);
+  assert.deepEqual(
+    visibleRows(d, "active").map((r) => r.key),
+    ["alert-mid", "alert-old", "plain-new", "plain-mid"],
+  );
+  // 古い順は純粋な時刻順(赤を先頭へ寄せない)
+  assert.deepEqual(
+    visibleRows(d, "active", "oldest").map((r) => r.key),
+    ["alert-old", "alert-mid", "plain-mid", "plain-new"],
+  );
+});
+
+test("古い順では、赤の指示を日時に関係なく先頭へ寄せない(純粋な時刻順)", () => {
+  const d = itemData([item("plain-old", 100), item("alert-new", 900, { alert: "未確認" })]);
+  assert.deepEqual(
+    visibleRows(d, "active", "oldest").map((r) => r.key),
+    ["plain-old", "alert-new"],
+  );
+  assert.deepEqual(
+    visibleJobs(
+      data([
+        job("w-old", WINDOW_B_JOB_STATE.working, 1, { at: 100 }),
+        job("s-new", WINDOW_B_JOB_STATE.stalled, 1, { at: 900 }),
+      ]),
+      "active",
+      "oldest",
+    ).map((j) => j.key),
+    ["w-old", "s-new"],
+  );
 });
 
 test("並びの名前は日本語の3つ", () => {

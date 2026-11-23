@@ -80,16 +80,18 @@ export function visibleRows(
   sort: SortMode = "newest",
 ): WindowBInstruction[] {
   if (!data) return [];
-  const rows =
-    sort === "status"
-      ? rowOrder(data.items)
-      : sortBy(
-          data.items,
-          sort,
-          // 行に出す日時(`atText`)の元と同じ。欠け・0 は「一番古い」(jobAt と同じ規約)。
-          (r) => (typeof r.at === "number" && r.at > 0 ? r.at : 0),
-          () => 0,
-        );
+  if (sort === "status") return filterByMode(rowOrder(data.items), mode);
+  // 既定(新しい順)は、赤(受信箱に届いた)を日時に関係なく先頭の群に置き、その中を新しい順にする。
+  // 純粋な時刻順にすると赤が日時の古い指示の後ろへ埋もれ、「赤 N」の見出しと食い違う
+  // (2026-11-24 出口レビュー指摘1)。仕事の行の「止まっている」と同じ扱い。
+  // 古い順は「古い指示から見る」ための並びなので、時刻だけで並べる(赤を先頭へ寄せない)。
+  // 時刻は行に出す日時(`atText`)の元と同じ。欠け・0 は「一番古い」(jobAt と同じ規約)。
+  const rows = sortBy(
+    data.items,
+    sort,
+    (r) => (typeof r.at === "number" && r.at > 0 ? r.at : 0),
+    sort === "newest" ? alertRank : () => 0,
+  );
   return filterByMode(rows, mode);
 }
 
@@ -495,7 +497,9 @@ export function visibleJobs(
     ),
     sort,
     (j) => jobAt(j),
-    (j) => jobStateRank(j.state),
+    // 状態の序列は状態順のときだけ。時刻の並びでは止まっている仕事を先へ寄せず、
+    // 「新しい順=指示した時刻の新しいものが上」から外れないようにする(2026-11-24)。
+    sort === "status" ? (j) => jobStateRank(j.state) : () => 0,
   );
 }
 
@@ -535,15 +539,24 @@ export function sortHint(mode: SortMode): string {
  * 状態順の説明。並べ方の元が経路で違う(仕事の行=止まっている/ユーザー待ち/…、仕事の行が無い古いサーバ=
  * 赤/判断待ち/… の `rowOrder`)ので、どちらの経路でも正しい文にする(2026-11-23 出口レビュー指摘2)。
  */
-const statusHint = "赤・止まっているものが上";
+const statusHint = "止まっている・赤が先";
 
 /**
- * 並び替えで、赤(alert)の行と止まっている行が先頭の並びに埋もれるときに出す注記。
- * 既定(新しい順/古い順)だけの注記。状態順は赤・止まっているが上に来るので null。
+ * 新しい順の第1段の序列。指示の行は赤(要対応)を日時に関係なく先頭の群へ置く
+ * (見出しの「赤 N」と食い違わせない)。古い順・状態順では使わない。
  */
-export function sortNote(sort: SortMode): string | null {
-  if (sort === "status") return null;
-  return "赤・止まっている指示は「状態順」で上に出ます";
+function alertRank(row: { alert?: string | null }): number {
+  return row.alert ? 0 : 1;
+}
+
+/**
+ * 並び替えの注記。並びの名前から読み取れない第1段を1行で伝える。
+ * 指示の行の新しい順だけ、赤が日時に関係なく先頭に来るので、そのこと1行を添える。
+ * 仕事の行(止まっている・赤が先頭)と古い順・状態順は、並びの名前どおりなので出さない。
+ */
+export function sortNote(sort: SortMode, hasJobs = false): string | null {
+  if (sort !== "newest" || hasJobs) return null;
+  return "赤の指示は、日時に関係なく先頭に出ます";
 }
 
 /** 知らない値・壊れた値は既定(新しい順)へ倒す。 */
@@ -581,7 +594,9 @@ export function saveStoredSort(storage: SortStorage | null | undefined, mode: So
 }
 
 /**
- * 並べ替え。`time` は指示した時刻(epoch秒)、`rank` は状態順のときだけ使う序列。
+ * 並べ替え。`time` は指示した時刻(epoch秒)。`rank` は第1段の序列(小さいほど上)で、
+ * 状態順では状態の序列、新しい順/古い順では「上に出すべき行」(赤・止まっている)を 0 にする。
+ * つまり時刻順でも、先頭に出すべき行は日時に関係なく群として先に来る。
  * 同じ値どうしは元の並び(サーバの並び=安定)を保つ。
  */
 function sortBy<T>(
@@ -591,11 +606,14 @@ function sortBy<T>(
   rankOf: (row: T) => number,
 ): T[] {
   const keyed = rows.map((row, i) => ({ row, i }));
+  const byRank = (a: { row: T }, b: { row: T }) => rankOf(a.row) - rankOf(b.row);
   if (sort === "status") {
-    return keyed.sort((a, b) => rankOf(a.row) - rankOf(b.row) || a.i - b.i).map((x) => x.row);
+    return keyed.sort((a, b) => byRank(a, b) || a.i - b.i).map((x) => x.row);
   }
   const sign = sort === "oldest" ? 1 : -1;
-  return keyed.sort((a, b) => sign * (time(a.row) - time(b.row)) || a.i - b.i).map((x) => x.row);
+  return keyed
+    .sort((a, b) => byRank(a, b) || sign * (time(a.row) - time(b.row)) || a.i - b.i)
+    .map((x) => x.row);
 }
 
 /**
