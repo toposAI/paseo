@@ -2178,7 +2178,7 @@ function decideMessage(
 /**
  * 選択肢を選ばない「完了」(reason が「完了」ちょうど)で、コメント/出し直しの返信が付いたあとか。
  * 付いたあとなら承認ではない。決定行の reason は従来どおり「完了」のまま、`close_kind` と回答文で区別する。
- * 読めないときは false(従来どおり)。完了そのものは止めない。
+ * 読めないときは true(承認と読ませない側へ倒す)。完了そのものは止めない。
  */
 function isCommentedDone(input: { key: string; chosen: string | null; reason: string }): boolean {
   if (input.chosen !== null || input.reason.trim() !== DONE_REASON) return false;
@@ -2187,7 +2187,8 @@ function isCommentedDone(input: { key: string; chosen: string | null; reason: st
     const row = readConfirmBox(dir).items.find((i) => i.key === input.key);
     return cardHasCommentOrRedoReply(dir, { id: row?.id ?? "", key: input.key });
   } catch {
-    return false;
+    // 読めないときは承認と読ませない側へ倒す(完了そのものは止めない。出口レビュー指摘2)
+    return true;
   }
 }
 
