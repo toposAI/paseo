@@ -62,6 +62,7 @@ import {
   type DeliveryTarget,
   attemptDelivery,
   deliveryTargets,
+  remapRetiredOrigin,
   isImageComment,
   shouldQueueCardChat,
   pendingLabel,
@@ -397,6 +398,7 @@ export function CardChatPane({
   const [coordSent, setCoordSent] = useState(false);
   // 総司令塔のID(サーバが起こしデーモンの正本から読む。undefined=未取得、null=見つからない)と、閉じているか。
   const coordinatorRpc = useRpc(coordinatorTargetRpc);
+  const [retiredIds, setRetiredIds] = useState<string[]>([]);
   const [coordId, setCoordId] = useState<string | null | undefined>(undefined);
   // ハブ(総司令塔・子司令塔)のID一覧。宛先がこの中なら「この話題だけ」表示にする。
   // undefined = まだ引けていない(この間は履歴を引かない=ハブ宛なのに全体履歴が一瞬出るのを防ぐ)。
@@ -698,6 +700,7 @@ export function CardChatPane({
       .then(async (res) => {
         if (!alive) return null;
         setHubIds(res.hubIds ?? []);
+        setRetiredIds(res.retiredIds ?? []);
         const ids = coordinatorCandidates(res.agentId, res.fallbackIds ?? []);
         setCoordId(ids[0] ?? null);
         const states: { id: string; live: boolean | null }[] = [];
@@ -879,7 +882,10 @@ export function CardChatPane({
         // 投函元 → 総司令塔。投函元がアーカイブ済みでも `send` が解除して届けるので、
         // 送れた時点で「復元して届いた」になる。全部だめなら送らず、呼び出し側は完了にしない。
         const targets: DeliveryTarget[] = item
-          ? deliveryTargets({ originId: agentId, coordinatorId: sendAgentId })
+          ? deliveryTargets({
+              originId: remapRetiredOrigin(agentId, retiredIds, sendAgentId),
+              coordinatorId: sendAgentId,
+            })
           : [];
         if (!item && sendAgentId) targets.push({ id: sendAgentId, via: "origin" });
         if (targets.length === 0) {
@@ -1037,6 +1043,7 @@ export function CardChatPane({
       reason,
       sendAgentId,
       agentId,
+      retiredIds,
       serverId,
       item,
       seeActivity,

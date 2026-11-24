@@ -159,6 +159,7 @@ import {
   markOpenableParents,
   readCoordinatorIds,
   readFallbackCoordinatorIds,
+  readRetiredCoordinatorIds,
 } from "./server/coordinator-threads.js";
 import {
   applyThreadAccess,
@@ -1425,6 +1426,7 @@ export default function contribute(server: PluginServerContext) {
       agentId: fallbackIds[0] ?? null,
       hubIds: readCoordinatorIds(),
       fallbackIds: fallbackIds.slice(1),
+      retiredIds: readRetiredCoordinatorIds(),
     };
   });
 

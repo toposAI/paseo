@@ -66,11 +66,58 @@ function readCoordinatorIdFile(file: string): string | null {
  */
 export function readFallbackCoordinatorIds(stateDir: string = coordinatorStateDir()): string[] {
   const parent = path.dirname(stateDir);
+  const unified = readUnifiedWindowId(parent);
   const ids = [
+    unified,
     readCoordinatorIdFile(path.join(stateDir, "domains", "general", "coordinator_id")),
     readCoordinatorIdFile(path.join(parent, "backoffice", "coordinator_id")),
   ];
   return [...new Set(ids.filter((id): id is string => id !== null))];
+}
+
+/**
+ * 役割の統一(2026-11-12)が有効なとき、総司令塔・裏方・Topos司令塔の宛先は窓口(`judgment_window/windows/B.id`)。
+ * 設定は ToposAI-Mini-Project の `.claude/role_unification.json`(`ROLE_UNIFICATION_CONFIG` で差し替え可)。
+ * 無効・読めない・redirect が空なら null(従来どおり)。
+ */
+export function readUnifiedWindowId(
+  stateParent: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  try {
+    const cfg =
+      env.ROLE_UNIFICATION_CONFIG ||
+      path.join(
+        env.TOPOS_CONFIRM_BOX_JUDGMENT_CLI_DIR?.trim() ||
+          path.join(os.homedir(), "repos", "ToposAI-Mini-Project"),
+        ".claude",
+        "role_unification.json",
+      );
+    const j = JSON.parse(fs.readFileSync(cfg, "utf8")) as {
+      enabled?: unknown;
+      redirect?: Record<string, unknown>;
+    };
+    if (j.enabled !== true) return null;
+    const r = j.redirect ?? {};
+    if (
+      !["total_commander", "backstage", "topos_coordinator"].some((k) => typeof r[k] === "string")
+    )
+      return null;
+    return readCoordinatorIdFile(path.join(stateParent, "judgment_window", "windows", "B.id"));
+  } catch {
+    return null;
+  }
+}
+
+/** 統一が有効なとき、退役した旧宛先(総司令塔・裏方の旧ID。現在の窓口IDは除く)。 */
+export function readRetiredCoordinatorIds(stateDir: string = coordinatorStateDir()): string[] {
+  const parent = path.dirname(stateDir);
+  const unified = readUnifiedWindowId(parent);
+  if (!unified) return [];
+  return [
+    readCoordinatorIdFile(path.join(stateDir, "domains", "general", "coordinator_id")),
+    readCoordinatorIdFile(path.join(parent, "backoffice", "coordinator_id")),
+  ].filter((id, i, a): id is string => id !== null && id !== unified && a.indexOf(id) === i);
 }
 
 export function readCoordinatorIds(stateDir: string = coordinatorStateDir()): string[] {

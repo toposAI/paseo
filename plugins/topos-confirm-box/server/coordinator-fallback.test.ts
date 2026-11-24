@@ -8,8 +8,9 @@ import {
   coordinatorCandidates,
   isUsableAgentId,
   pickCoordinatorTarget,
+  remapRetiredOrigin,
 } from "../shared/card-pane.js";
-import { readFallbackCoordinatorIds } from "./coordinator-threads.js";
+import { readFallbackCoordinatorIds, readRetiredCoordinatorIds } from "./coordinator-threads.js";
 
 /**
  * 確認箱チャットの振り替え先(2026-11-03 ユーザー報告「確認箱からチャットしようとしてもできない」)。
@@ -109,4 +110,38 @@ test("生死が読めない(null)は最後の手段にし、全部閉じてい�
     null,
   );
   assert.equal(pickCoordinatorTarget([]), null);
+});
+
+function writeUnified(parent: string, enabled: boolean): string {
+  const cfg = path.join(parent, "role_unification.json");
+  fs.writeFileSync(cfg, JSON.stringify({ enabled, redirect: { total_commander: "window" } }));
+  return cfg;
+}
+
+test("統一が有効なら窓口 B.id が先頭・旧IDは後ろ・退役IDに載る", () => {
+  const { stateDir, parent } = stateDirs();
+  const old = "03189d64-22a8-4b1d-8e2f-8582faa92219";
+  const win = "aaaaaaaa-63a5-40b7-9f5f-52e0ba24bb49";
+  fs.mkdirSync(path.join(parent, "backoffice"), { recursive: true });
+  fs.writeFileSync(path.join(parent, "backoffice", "coordinator_id"), `${old}\n`);
+  fs.mkdirSync(path.join(parent, "judgment_window", "windows"), { recursive: true });
+  fs.writeFileSync(path.join(parent, "judgment_window", "windows", "B.id"), `${win}\n`);
+  const prev = process.env.ROLE_UNIFICATION_CONFIG;
+  try {
+    process.env.ROLE_UNIFICATION_CONFIG = writeUnified(parent, true);
+    assert.deepEqual(readFallbackCoordinatorIds(stateDir), [win, old]);
+    assert.deepEqual(readRetiredCoordinatorIds(stateDir), [old]);
+    process.env.ROLE_UNIFICATION_CONFIG = writeUnified(parent, false);
+    assert.deepEqual(readFallbackCoordinatorIds(stateDir), [old]);
+    assert.deepEqual(readRetiredCoordinatorIds(stateDir), []);
+  } finally {
+    if (prev === undefined) delete process.env.ROLE_UNIFICATION_CONFIG;
+    else process.env.ROLE_UNIFICATION_CONFIG = prev;
+  }
+});
+
+test("thread_ref が退役IDなら現在の宛先へ読み替える", () => {
+  assert.equal(remapRetiredOrigin("old", ["old"], "cur"), "cur");
+  assert.equal(remapRetiredOrigin("live", ["old"], "cur"), "live");
+  assert.equal(remapRetiredOrigin(null, ["old"], "cur"), null);
 });

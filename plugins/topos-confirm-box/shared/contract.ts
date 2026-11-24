@@ -671,6 +671,8 @@ export const coordinatorTargetRpc = defineRpc({
      * 生死は端末がデーモンへ聞いて選ぶ(`pickCoordinatorTarget`)。
      */
     fallbackIds: z.array(z.string()).optional(),
+    /** 役割の統一で退役した旧宛先。thread_ref がこれなら現在の総司令塔へ読み替える。 */
+    retiredIds: z.array(z.string()).optional(),
   }),
 });
 

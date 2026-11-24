@@ -182,6 +182,15 @@ export async function attemptDelivery<T>(
   return { delivered: null, errors };
 }
 
+/** 投函元が退役した旧宛先なら現在の宛先へ読み替える(退役スレを復元して送らない)。 */
+export function remapRetiredOrigin(
+  originId: string | null,
+  retiredIds: readonly string[],
+  currentId: string | null,
+): string | null {
+  return originId && retiredIds.includes(originId) ? currentId : originId;
+}
+
 /** 送る候補の1つ。`via` は「投函元」か「引き取り先(総司令塔)」かの印。 */
 export interface DeliveryTarget {
   id: string;
