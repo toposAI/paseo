@@ -897,7 +897,10 @@ function TabChip({
 
         {showCloseButton ? (
           <View
-            pointerEvents={showCloseControl ? "box-none" : "none"}
+            // Stays hit-testable while hidden: a synthetic click lands before the hover state
+            // flips, and the chip's title would otherwise take it. A real pointer is over the
+            // chip, hence hovering, by the time it can press.
+            pointerEvents="box-none"
             style={[
               styles.tabTrailingOverlay,
               showCloseControl ? styles.tabTrailingOverlayShown : styles.tabTrailingOverlayHidden,
