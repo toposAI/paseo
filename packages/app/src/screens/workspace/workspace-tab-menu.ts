@@ -126,6 +126,16 @@ function buildCloseAfterTestIDSuffix(surface: WorkspaceTabMenuSurface): string {
   return surface === "mobile" ? "close-below" : "close-right";
 }
 
+export const MOBILE_PLUGIN_CLOSE_TEST_ID = "workspace-plugin-close-mobile";
+
+/** iPhone: a plugin panel is full screen with no tab row, so its header needs its own close button. */
+export function shouldShowMobilePluginClose(
+  isMobile: boolean,
+  tab: WorkspaceTabDescriptor | null,
+): boolean {
+  return isMobile && tab?.target.kind === "plugin";
+}
+
 function getCloseButtonTestId(tab: WorkspaceTabDescriptor): string {
   if (tab.target.kind === "agent") {
     return `workspace-agent-close-${tab.target.agentId}`;

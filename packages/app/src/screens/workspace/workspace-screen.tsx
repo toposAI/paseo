@@ -19,7 +19,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, type Href } from "expo-router";
 import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, Layers } from "lucide-react-native";
+import { ChevronDown, Layers, X } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
@@ -138,6 +138,8 @@ import {
 } from "@/screens/workspace/workspace-desktop-tabs-row";
 import {
   buildWorkspaceTabMenuEntries,
+  MOBILE_PLUGIN_CLOSE_TEST_ID,
+  shouldShowMobilePluginClose,
   type WorkspaceTabMenuLabels,
 } from "@/screens/workspace/workspace-tab-menu";
 import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
@@ -256,6 +258,7 @@ function buildWorkspaceFileLocation(
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedLayers = withUnistyles(Layers);
+const ThemedX = withUnistyles(X);
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
@@ -3873,9 +3876,25 @@ function WorkspaceScreenContent({
     />
   ) : null;
 
+  const handleClosePluginTab = useCallback(() => {
+    if (activeTabDescriptor) {
+      void handleCloseTabById(activeTabDescriptor.tabId);
+    }
+  }, [activeTabDescriptor, handleCloseTabById]);
   const headerRight = useMemo(
     () => (
       <View style={styles.headerRight}>
+        {shouldShowMobilePluginClose(isMobile, activeTabDescriptor) ? (
+          <Pressable
+            testID={MOBILE_PLUGIN_CLOSE_TEST_ID}
+            accessibilityRole="button"
+            accessibilityLabel={t("workspace.tabs.menu.close")}
+            style={styles.mobilePluginCloseButton}
+            onPress={handleClosePluginTab}
+          >
+            <ThemedX size={18} uniProps={mutedColorMapping} />
+          </Pressable>
+        ) : null}
         {headerTabSwitcher}
         <PluginHeaderButtons serverId={normalizedServerId} workspaceId={normalizedWorkspaceId} />
         {!isMobile && workspaceDescriptor && workspaceDescriptor.scripts.length > 0 ? (
@@ -3927,6 +3946,8 @@ function WorkspaceScreenContent({
     [
       // oxlint-disable-next-line react-hooks/exhaustive-deps -- pre-existing at 989c5b701 (integ merge)
       headerTabSwitcher,
+      activeTabDescriptor,
+      handleClosePluginTab,
       isMobile,
       workspaceDescriptor,
       normalizedServerId,
@@ -4410,6 +4431,12 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   newTabTooltipShortcut: {},
+  mobilePluginCloseButton: {
+    width: 44,
+    height: 44,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   compactSwitcherButton: {
     width: 36,
     height: 36,
