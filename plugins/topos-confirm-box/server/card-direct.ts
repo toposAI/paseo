@@ -144,7 +144,8 @@ function runJudgmentExit(
 
 /** 溜める1回の上限。溜めるだけなので短く切る(遅いときは今すぐ送る側へ倒す)。 */
 const ENQUEUE_TIMEOUT_MS = 15_000;
-const SILENT_SEND_TIMEOUT_MS = 70_000;
+// paseo_send の内部上限(75秒)より長く取る。内部が終わる前に切ると、届いたのに失敗扱いで二重送信になる。
+const SILENT_SEND_TIMEOUT_MS = 90_000;
 
 /** 受け箱へ溜める入口の CLI を解決する(無ければ null = 溜めずに今すぐ送る)。 */
 export function resolveEnqueueCli(env: NodeJS.ProcessEnv = process.env): JudgmentCli | null {
@@ -177,7 +178,8 @@ export function enqueueFromPane(
       cli.python,
       [cli.script, "--dest", dest, "--caller", "confirm_box_chat", "-"],
       { cwd: path.dirname(cli.script), timeout: ENQUEUE_TIMEOUT_MS, killSignal: "SIGKILL" },
-      (error) => resolve(!error),
+      // 時間切れ(killed)は届いたか不明。直接送信へ倒すと二重送信で2通目が画面に出るので成功扱いにする。
+      (error) => resolve(!error || error.killed === true),
     );
     if (child.stdin) child.stdin.end(input.text);
   });
@@ -197,14 +199,18 @@ export function silentSendFromPane(
   if (!dest || !input.text.trim()) return Promise.resolve(false);
   const dir = env.TOPOS_CONFIRM_BOX_JUDGMENT_CLI_DIR?.trim() || DEFAULT_CLI_DIR;
   const script = path.join(path.resolve(dir), "scripts", "confirm_box_chat_silent_send.py");
-  if (!fs.existsSync(script)) return Promise.resolve(false);
+  if (!fs.existsSync(script)) {
+    console.warn(`[topos-confirm-box] silent send script not found: ${script}`);
+    return Promise.resolve(false);
+  }
   const python = env.TOPOS_CONFIRM_BOX_JUDGMENT_PYTHON?.trim() || DEFAULT_PYTHON;
   return new Promise((resolve) => {
     const child = execFile(
       python,
       [script, "--dest", dest],
       { cwd: path.dirname(script), timeout: SILENT_SEND_TIMEOUT_MS, killSignal: "SIGKILL" },
-      (error) => resolve(!error),
+      // 時間切れ(killed)は届いたか不明。直接送信へ倒すと二重送信で2通目が画面に出るので成功扱いにする。
+      (error) => resolve(!error || error.killed === true),
     );
     if (child.stdin) child.stdin.end(input.text);
   });
