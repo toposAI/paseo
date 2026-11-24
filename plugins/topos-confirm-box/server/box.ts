@@ -719,6 +719,8 @@ export function appendDecision(
     depth: string;
     reason: string;
     source: string;
+    /** 「完了」「却下」の区別(読み手が承認と取り違えないための印)。選択肢を選んだ回には付けない。 */
+    closeKind?: "done_commented" | "reject";
   },
   now: number = Date.now(),
 ): void {
@@ -736,6 +738,7 @@ export function appendDecision(
     decided_by: "user",
     reason: decision.reason,
     source: decision.source,
+    ...(decision.closeKind ? { close_kind: decision.closeKind } : {}),
   };
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const fd = fs.openSync(path.join(dir, PENDING_FILE), "a");

@@ -372,6 +372,7 @@ export function UiFinalCheckCard({
   nextExists,
   onChoose,
   onDone,
+  onReject,
   onUndo,
   onToggle,
   onSent,
@@ -395,6 +396,8 @@ export function UiFinalCheckCard({
   onChoose: (item: ConfirmBoxItem, optionId: string) => Promise<void>;
   /** 完了にして閉じる(数秒は元に戻せる)。カードの「完了」ボタン専用。画像コメントでは呼ばない。 */
   onDone: (item: ConfirmBoxItem) => void;
+  /** 却下(出し直して)。承認ではなく、投函元へ「却下。出し直しが要る」と届く(2026-11-24 ui-7586241cb2)。 */
+  onReject: (item: ConfirmBoxItem) => void;
   /** 押し間違えた決定を取り消して未決定へ戻す(決定済みの表示から戻せるように。2026-11-21 ユーザー指摘)。 */
   onUndo: (item: ConfirmBoxItem) => Promise<void>;
   onToggle: (id: string) => void;
@@ -509,6 +512,12 @@ export function UiFinalCheckCard({
     void drop();
     onDone(item);
   }, [flushPending, onDone, item, drop]);
+  // 却下は溜めたコメントを送ってから閉じる(コメントを捨てない)。送れなければ閉じない。
+  const rejectPress = useCallback(async () => {
+    if (!(await flushPending())) return;
+    void drop();
+    onReject(item);
+  }, [flushPending, onReject, item, drop]);
   const header = useCallback(() => onToggle(item.id), [onToggle, item.id]);
   const select = useCallback(() => {
     onSelect(item.id);
@@ -676,6 +685,16 @@ export function UiFinalCheckCard({
                     onPress={done}
                   >
                     <Text style={styles.btnText}>{doneText(flushing, comments.saved.length)}</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="却下して閉じる。承認ではなく、出し直しが要る(数秒は元に戻せる)"
+                    testID="ufc-reject"
+                    disabled={flushing}
+                    style={styles.btnReject}
+                    onPress={rejectPress}
+                  >
+                    <Text style={styles.btnRejectText}>✕ 却下(出し直して)</Text>
                   </Pressable>
                   {nextExists ? (
                     <Pressable

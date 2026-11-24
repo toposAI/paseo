@@ -162,6 +162,24 @@ function cardMatcher(keys: string[]): (row: Record<string, unknown>) => boolean 
   };
 }
 
+/** 出し直す旨の返信とみなす語(投函元・総司令塔が「新しいカードで出し直します」と返した形)。 */
+const REDO_REPLY = /出し直|作り直|新しいカード|直して(から|出)/;
+
+/**
+ * そのカードにユーザーのコメント(`chat`)、または投函元の「出し直す」旨の返信が付いているか。
+ * 付いたあとに選択肢を選ばず「完了」で閉じた回を、承認と取り違えないための判定(2026-11-24 ui-7586241cb2)。
+ * 受領(`by: "ack"`)は機械の定型文なので数えない。
+ */
+export function cardHasCommentOrRedoReply(dir: string, target: CardChatTarget): boolean {
+  const mine = cardMatcher(targetKeys(target));
+  return boxRows(dir).some((row) => {
+    if (!mine(row)) return false;
+    if (row.t === "chat") return field(row, "question").trim().length > 0;
+    if (row.t === "reply") return field(row, "by") !== "ack" && REDO_REPLY.test(field(row, "text"));
+    return false;
+  });
+}
+
 export function sayToCard(
   dir: string,
   target: CardChatTarget,

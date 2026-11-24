@@ -112,6 +112,7 @@ import {
   readReportImage,
   readReportRows,
 } from "./server/reports.js";
+import { DONE_COMMENTED_REASON, DONE_REASON } from "./shared/deferred-close.js";
 import { appendDecision, appendUndo, readConfirmBox, resolveConfirmBoxDir } from "./server/box.js";
 import { completedReportUrls } from "./shared/card-report.js";
 import {
@@ -228,6 +229,7 @@ import {
   boxRows,
   cancelFromPane,
   cardChatMarks,
+  cardHasCommentOrRedoReply,
   cardReplyMarks,
   countAwaitingReply,
   cardExists,
@@ -1064,9 +1066,8 @@ export default function contribute(server: PluginServerContext) {
     if (reject && !input.reason.trim()) {
       return { ok: false, message: "却下にはコメントが必要です(理由を書いてください)" };
     }
-    if (reject && !input.key.startsWith(VAULT_KEY_PREFIX)) {
-      return { ok: false, message: "却下できるのは Vault の判断ノートの項目だけです" };
-    }
+    const commentedDone = isCommentedDone(input);
+    const noteReason = commentedDone ? DONE_COMMENTED_REASON : input.reason;
     try {
       // Vault の判断ノートへの回答は、まずノート(正本)を answered にする。失敗したら台帳にも書かない。
       let noteNote = "";
@@ -1081,13 +1082,13 @@ export default function contribute(server: PluginServerContext) {
           key: input.key,
           chosenId: input.chosen,
           chosenLabel: label,
-          reason: input.reason,
+          reason: noteReason,
           reject,
         });
         noteNote = `・ノート更新 ${file.split("/").pop()}`;
       } else {
         // 箱側の行(画像つき・UFC)で答えたときは、claim しているノートも閉じる(open のまま残さない)
-        noteNote = answerClaimingNoteForBoxRow(input.key, input.chosen, input.reason, reject);
+        noteNote = answerClaimingNoteForBoxRow(input.key, input.chosen, noteReason, reject);
       }
       invalidateCollect();
       try {
@@ -1099,6 +1100,7 @@ export default function contribute(server: PluginServerContext) {
           depth: input.depth,
           reason: input.reason,
           source: input.source,
+          ...closeKindField(reject, commentedDone),
         });
       } catch (ledgerError) {
         // ノート(正本)は更新済み。台帳だけ失敗しても再回答は「上書きしません」で詰むので、成功として警告を添える。
@@ -1110,9 +1112,7 @@ export default function contribute(server: PluginServerContext) {
       }
       return {
         ok: true,
-        message: reject
-          ? `却下しました(${input.key})${noteNote}`
-          : `記録しました(${input.key} → ${input.chosen ?? "選択なし"})${noteNote}`,
+        message: decideMessage(input, reject, commentedDone, noteNote),
       };
     } catch (error) {
       return { ok: false, message: `記録できません: ${(error as Error).message}` };
@@ -2161,6 +2161,59 @@ const PENDING_RETRY_WAIT_MS = 5_000;
  * 既定にするが、その選択は端末側にあり插件からは読めない。読めるようになるまでは決まった場所
  * (`~/repos/_coordinator-spawned`、無ければホーム)に置く。`TOPOS_CONCEPT_THREAD_CWD` で差し替え可。
  */
+/** 決定の記録後にユーザーへ返す1行。 */
+function decideMessage(
+  input: { key: string; chosen: string | null },
+  reject: boolean,
+  commentedDone: boolean,
+  noteNote: string,
+): string {
+  if (reject) return `却下しました(${input.key})${noteNote}`;
+  if (commentedDone) {
+    return `記録しました(${input.key} → 選択なし。コメントあり=承認ではありません)${noteNote}`;
+  }
+  return `記録しました(${input.key} → ${input.chosen ?? "選択なし"})${noteNote}`;
+}
+
+/**
+ * 選択肢を選ばない「完了」(reason が「完了」ちょうど)で、コメント/出し直しの返信が付いたあとか。
+ * 付いたあとなら承認ではない。決定行の reason は従来どおり「完了」のまま、`close_kind` と回答文で区別する。
+ * 読めないときは false(従来どおり)。完了そのものは止めない。
+ */
+function isCommentedDone(input: { key: string; chosen: string | null; reason: string }): boolean {
+  if (input.chosen !== null || input.reason.trim() !== DONE_REASON) return false;
+  try {
+    const dir = resolveConfirmBoxDir();
+    const row = readConfirmBox(dir).items.find((i) => i.key === input.key);
+    return cardHasCommentOrRedoReply(dir, { id: row?.id ?? "", key: input.key });
+  } catch {
+    return false;
+  }
+}
+
+/** 決定行へ足す `close_kind`(選択肢を選んだ回には付けない)。 */
+function closeKindField(
+  reject: boolean,
+  commentedDone: boolean,
+): { closeKind?: "reject" | "done_commented" } {
+  if (reject) return { closeKind: "reject" };
+  return commentedDone ? { closeKind: "done_commented" } : {};
+}
+
+/** 箱側の行を claim しているノートを却下(superseded)にする。claim が無ければ ""。 */
+function rejectClaimingNote(key: string, reason: string): string {
+  const noteKey = readVaultDecisions().claimedBy[key];
+  if (!noteKey) return "";
+  const file = answerVaultDecision({
+    key: noteKey,
+    chosenId: null,
+    chosenLabel: null,
+    reason,
+    reject: true,
+  });
+  return `・ノート更新 ${file.split("/").pop()}`;
+}
+
 /** 箱側の行(画像つき・UFC)への回答で、claim しているノートも閉じる。閉じたら応答に添える文言、閉じなければ ""。 */
 function answerClaimingNoteForBoxRow(
   key: string,
@@ -2168,9 +2221,9 @@ function answerClaimingNoteForBoxRow(
   reason: string,
   reject: boolean,
 ): string {
-  if (reject) return "";
   // ノートを閉じるのは副作用。失敗しても箱側の回答(正本)は止めない。
   try {
+    if (reject) return rejectClaimingNote(key, reason);
     const boxItem = readConfirmBox(resolveConfirmBoxDir()).items.find((i) => i.key === key);
     const label = boxItem?.options.find((o) => o.id === chosen)?.label ?? null;
     const keepBoxRow = !!boxItem && boxItem.kind === "box" && keepsBoxRow(boxItem);
