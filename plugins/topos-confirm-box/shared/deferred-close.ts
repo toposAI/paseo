@@ -73,3 +73,20 @@ export function createDeferredCloser<T>(
 export type CloseKind = "done" | "reject";
 export const DONE_REASON = "完了";
 export const REJECT_NO_COMMENT_REASON = "却下(コメントなし)";
+/** UIカードの「却下(出し直して)」の理由文。却下は承認ではなく、出し直しが要るという意味(2026-11-24 ui-7586241cb2)。 */
+export const REJECT_REDO_REASON = "出し直して";
+/**
+ * コメント(または出し直す旨の返信)が付いたあとに、選択肢を選ばず「完了」で閉じたときの回答文。
+ * 承認と読まれないよう「承認ではない」と明記する。`antigravity/utils/judgment_notes.py` の同名定数と同じ文。
+ * 台帳の決定行の `reason` は従来どおり「完了」のまま(既存の読み手が完全一致で見る)。
+ */
+export const DONE_COMMENTED_REASON =
+  "完了。承認ではない(選択肢を選ばずに閉じた。コメントあり)。直してから新しいカードで再確認";
+/** 決定行の `close_kind`。読み手(Python)が「完了」と「却下」「コメント後の完了」を区別するための印。 */
+export type CloseKindMark = "done_commented" | "reject";
+
+/** 閉じる種類ごとの台帳の理由文。UIカードの却下だけ「出し直して」(承認ではない)にする。 */
+export function closeReason(kind: CloseKind, isUiCard: boolean): string {
+  if (kind === "done") return DONE_REASON;
+  return isUiCard ? REJECT_REDO_REASON : REJECT_NO_COMMENT_REASON;
+}

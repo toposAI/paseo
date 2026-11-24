@@ -46,11 +46,7 @@ import {
   judgmentTabRows,
   walltalkRetiredRpc,
 } from "../shared/contract.js";
-import {
-  DONE_REASON,
-  REJECT_NO_COMMENT_REASON,
-  createDeferredCloser,
-} from "../shared/deferred-close.js";
+import { closeReason, createDeferredCloser } from "../shared/deferred-close.js";
 import type { CloseKind, DeferredCloser } from "../shared/deferred-close.js";
 import {
   confirmBoxTabs,
@@ -556,6 +552,18 @@ export function ConfirmBoxView({
         paddingHorizontal: touch ? 14 : 10,
         ...tap,
       },
+      // 「却下(出し直して)」。「完了」と見分けがつくよう、警告色の枠と太字にし、横に間隔を空ける(押し間違い防止)。
+      btnReject: {
+        backgroundColor: c.surface2,
+        borderRadius: 6,
+        borderWidth: 1,
+        borderColor: c.statusWarning,
+        paddingVertical: touch ? 10 : 6,
+        paddingHorizontal: touch ? 14 : 10,
+        marginLeft: touch ? 12 : 8,
+        ...tap,
+      },
+      btnRejectText: { color: c.statusWarning, fontSize: 13, fontWeight: "700" as const },
       btnText: { color: c.foreground, fontSize: 13 },
       btnRecText: { color: c.accentForeground, fontSize: 13 },
       // 記号だけのチップ(選択肢 a/b/c)は小型で押しにくい(実測 35×44)。タッチ幅では 44×44 以上にする。
@@ -804,7 +812,7 @@ export function ConfirmBoxView({
           chosen: kind === "reject" ? REJECT_CHOICE : null,
           recommended: kind === "reject" ? null : item.recommended,
           depth,
-          reason: kind === "reject" ? REJECT_NO_COMMENT_REASON : DONE_REASON,
+          reason: closeReason(kind, isUiFinalCheck(item)),
           source: "paseo-plugin",
         });
         if (r.ok === false) throw new Error(r.message);
@@ -1203,6 +1211,7 @@ export function ConfirmBoxView({
                     nextExists={ufcNextExists}
                     onChoose={choose}
                     onDone={complete}
+                    onReject={reject}
                     onUndo={undoDecision}
                     onToggle={toggle}
                     onSent={ufc.sent}
