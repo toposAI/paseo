@@ -138,6 +138,8 @@ import {
 } from "@/screens/workspace/workspace-desktop-tabs-row";
 import {
   buildWorkspaceTabMenuEntries,
+  MOBILE_PLUGIN_CLOSE_TEST_ID,
+  shouldShowMobilePluginClose,
   type WorkspaceTabMenuLabels,
 } from "@/screens/workspace/workspace-tab-menu";
 import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
@@ -3882,9 +3884,9 @@ function WorkspaceScreenContent({
   const headerRight = useMemo(
     () => (
       <View style={styles.headerRight}>
-        {isMobile && activeTabDescriptor?.target.kind === "plugin" ? (
+        {shouldShowMobilePluginClose(isMobile, activeTabDescriptor) ? (
           <Pressable
-            testID="workspace-plugin-close-mobile"
+            testID={MOBILE_PLUGIN_CLOSE_TEST_ID}
             accessibilityRole="button"
             accessibilityLabel={t("workspace.tabs.menu.close")}
             style={styles.mobilePluginCloseButton}

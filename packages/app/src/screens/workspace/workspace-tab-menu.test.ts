@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildWorkspaceDesktopTabActions,
   buildWorkspaceTabMenuEntries,
+  shouldShowMobilePluginClose,
 } from "@/screens/workspace/workspace-tab-menu";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 
@@ -364,5 +365,35 @@ describe("buildWorkspaceTabMenuEntries", () => {
       .find((entry) => entry.kind === "separator");
     expect(agentSeparator?.key).toBe("rename-separator");
     expect(terminalSeparator?.key).toBe("rename-separator");
+  });
+});
+
+describe("shouldShowMobilePluginClose", () => {
+  const pluginTab = {
+    key: "plugin_priority",
+    tabId: "plugin_priority",
+    kind: "plugin",
+    target: {
+      kind: "plugin",
+      pluginId: "topos-confirm-box",
+      panelId: "priority",
+      context: "workspace",
+    },
+  } as unknown as WorkspaceTabDescriptor;
+  const terminalTab: WorkspaceTabDescriptor = {
+    key: "terminal_abc",
+    tabId: "terminal_abc",
+    kind: "terminal",
+    target: { kind: "terminal", terminalId: "terminal-abc" },
+  };
+
+  it("shows the close button for a plugin panel on mobile only", () => {
+    expect(shouldShowMobilePluginClose(true, pluginTab)).toBe(true);
+    expect(shouldShowMobilePluginClose(false, pluginTab)).toBe(false);
+  });
+
+  it("does not show it for other tabs or when nothing is active", () => {
+    expect(shouldShowMobilePluginClose(true, terminalTab)).toBe(false);
+    expect(shouldShowMobilePluginClose(true, null)).toBe(false);
   });
 });
