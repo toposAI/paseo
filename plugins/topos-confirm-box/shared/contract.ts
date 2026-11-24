@@ -714,6 +714,13 @@ export const cardChatEnqueueRpc = defineRpc({
   output: z.object({ ok: z.boolean() }),
 });
 
+/** 溜められなかった発言を宛先の画面に出さず送る(`--system-notify`)。ok:false は従来の直接送信へ倒す。 */
+export const cardChatSilentSendRpc = defineRpc({
+  name: "topos.confirmbox.cardchat.silentsend",
+  input: z.object({ dest: z.string(), text: z.string() }),
+  output: z.object({ ok: z.boolean() }),
+});
+
 /** ペインの送信が失敗した質問を取り消す(待ち表示・催促・集計から外す)。 */
 export const cardChatCancelRpc = defineRpc({
   name: "topos.confirmbox.cardchat.cancel",

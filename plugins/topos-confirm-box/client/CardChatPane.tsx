@@ -52,6 +52,7 @@ import {
   cardChatAskRpc,
   cardChatCancelRpc,
   cardChatEnqueueRpc,
+  cardChatSilentSendRpc,
   cardChatListRpc,
   coordinatorTargetRpc,
 } from "../shared/contract.js";
@@ -410,6 +411,7 @@ export function CardChatPane({
   const [topicReady, setTopicReady] = useState(false);
   const askRpc = useRpc(cardChatAskRpc);
   const enqueueRpc = useRpc(cardChatEnqueueRpc);
+  const silentSendRpc = useRpc(cardChatSilentSendRpc);
   const cancelRpc = useRpc(cardChatCancelRpc);
   const listRpc = useRpc(cardChatListRpc);
   const [coordClosed, setCoordClosed] = useState(false);
@@ -974,7 +976,12 @@ export function CardChatPane({
                 return;
               }
             }
-            await getPaseoClient(serverId).agents.ref(to).send(outgoing, opts);
+            // 溜められなかった発言は、宛先の画面に出さずサーバー経由で送る(画像添付だけは本文しか運べないので
+            // 従来どおり直接送る)。隠して送れなかったときだけ直接送信へ倒す=届かない経路は作らない。
+            const silent = opts
+              ? { ok: false }
+              : await silentSendRpc({ dest: to, text: outgoing }).catch(() => ({ ok: false }));
+            if (!silent.ok) await getPaseoClient(serverId).agents.ref(to).send(outgoing, opts);
             askedId = askedHere;
           } catch (e) {
             // 届かなかった先の質問記録は取り消す(届いていない質問に催促が飛ばないように)。
@@ -1050,6 +1057,7 @@ export function CardChatPane({
       topic,
       askRpc,
       enqueueRpc,
+      silentSendRpc,
       cancelRpc,
       refreshTopic,
       toolImages,

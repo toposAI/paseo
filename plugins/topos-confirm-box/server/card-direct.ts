@@ -144,6 +144,7 @@ function runJudgmentExit(
 
 /** 溜める1回の上限。溜めるだけなので短く切る(遅いときは今すぐ送る側へ倒す)。 */
 const ENQUEUE_TIMEOUT_MS = 15_000;
+const SILENT_SEND_TIMEOUT_MS = 70_000;
 
 /** 受け箱へ溜める入口の CLI を解決する(無ければ null = 溜めずに今すぐ送る)。 */
 export function resolveEnqueueCli(env: NodeJS.ProcessEnv = process.env): JudgmentCli | null {
@@ -176,6 +177,33 @@ export function enqueueFromPane(
       cli.python,
       [cli.script, "--dest", dest, "--caller", "confirm_box_chat", "-"],
       { cwd: path.dirname(cli.script), timeout: ENQUEUE_TIMEOUT_MS, killSignal: "SIGKILL" },
+      (error) => resolve(!error),
+    );
+    if (child.stdin) child.stdin.end(input.text);
+  });
+}
+
+/**
+ * 溜められなかった発言を、宛先スレの画面に出さず届ける(2026-11-24 ユーザー指摘「確認箱でのやり取りは
+ * 総司令塔に出さないで」)。ペインから素の send で直接送ると画面に普通の発言として出るため、
+ * `confirm_box_chat_silent_send.py`(送り元 `confirm_box_chat_bg`=`--system-notify`)へ任せる。
+ * 送れなければ false(呼び手は従来の直接送信へ倒す=届かない経路は作らない)。
+ */
+export function silentSendFromPane(
+  input: { dest: string; text: string },
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<boolean> {
+  const dest = input.dest.trim();
+  if (!dest || !input.text.trim()) return Promise.resolve(false);
+  const dir = env.TOPOS_CONFIRM_BOX_JUDGMENT_CLI_DIR?.trim() || DEFAULT_CLI_DIR;
+  const script = path.join(path.resolve(dir), "scripts", "confirm_box_chat_silent_send.py");
+  if (!fs.existsSync(script)) return Promise.resolve(false);
+  const python = env.TOPOS_CONFIRM_BOX_JUDGMENT_PYTHON?.trim() || DEFAULT_PYTHON;
+  return new Promise((resolve) => {
+    const child = execFile(
+      python,
+      [script, "--dest", dest],
+      { cwd: path.dirname(script), timeout: SILENT_SEND_TIMEOUT_MS, killSignal: "SIGKILL" },
       (error) => resolve(!error),
     );
     if (child.stdin) child.stdin.end(input.text);

@@ -33,6 +33,7 @@ import {
   cardChatAskRpc,
   cardChatCancelRpc,
   cardChatEnqueueRpc,
+  cardChatSilentSendRpc,
   cardChatSayRpc,
   cardChatSeenRpc,
   reportsAckAllRpc,
@@ -277,6 +278,7 @@ import { isUiFinalCheck } from "./shared/ui-final-check.js";
 import {
   answerCard,
   enqueueFromPane,
+  silentSendFromPane,
   holdCard,
   judgmentStateDir,
   readRowState,
@@ -2039,6 +2041,10 @@ export default function contribute(server: PluginServerContext) {
     }
     return { ok };
   });
+
+  server.handle(cardChatSilentSendRpc, async (input) => ({
+    ok: await silentSendFromPane({ dest: input.dest, text: input.text }),
+  }));
 
   server.handle(cardChatCancelRpc, async (input) => {
     try {
