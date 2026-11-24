@@ -53,6 +53,13 @@ import {
   staleNotice,
   truncationNote,
   WIDE_MIN_WIDTH,
+  loadStoredSort,
+  saveStoredSort,
+  SORT_MODES,
+  sortHint,
+  sortLabel,
+  sortNote,
+  type SortMode,
 } from "../shared/windowb-instructions.js";
 
 /**
@@ -81,6 +88,18 @@ export const WINDOWB_PANEL_ID = "window-b-instructions";
 export const WINDOWB_PANEL_TITLE = "指示一覧";
 export const WINDOWB_BUTTON_ID = "windowb-instructions";
 const REFRESH_MS = 30_000;
+
+/**
+ * 選んだ並びの読み書き(2026-11-23 ユーザー「デフォルトで新しいものが上にして / 並び替えできるように」)。
+ * localStorage が無い・壊れているときは既定(=新しい順)へ倒し、書けなくても一覧は動かす(覚えられないだけ)。
+ */
+function readStoredSort(): SortMode {
+  return loadStoredSort(globalThis.localStorage);
+}
+
+function writeStoredSort(mode: SortMode): void {
+  saveStoredSort(globalThis.localStorage, mode);
+}
 
 /**
  * 一覧を開く。PC 幅は右カラム、狭い画面は主ペイン(全画面。戻ると元の会話に戻る)。
@@ -540,13 +559,19 @@ export function WindowBInstructionsPanel({ theme }: { theme: PluginTheme }) {
   }, []);
   // 既定は完了を隠す。「完了だけ」ボタンで直近3日の完了だけを見せる(2026-10-30 ユーザー指示)
   const [mode, setMode] = useState<ListMode>("active");
-  const rows = useMemo(() => visibleRows(data, mode), [data, mode]);
+  // 並びは既定=新しい順。選んだ並びは端末に覚える(2026-11-23 ユーザー指示)。
+  const [sort, setSort] = useState<SortMode>(readStoredSort);
+  const chooseSort = useCallback((next: SortMode) => {
+    setSort(next);
+    writeStoredSort(next);
+  }, []);
+  const rows = useMemo(() => visibleRows(data, mode, sort), [data, mode, sort]);
   const toggleMode = useCallback(() => setMode((m) => (m === "done" ? "active" : "done")), []);
   const doneCount = data ? data.items.filter((i) => i.kind === WINDOW_B_KIND.done).length : 0;
   // 2026-11-09 から、一覧は「仕事(依頼ID・担当スレ)単位」。同じ仕事に振られた指示は1行に畳む。
   // 古いサーバ(jobs を返さない)は従来どおり指示ごとの行を出す。
   const hasJobs = !!data?.jobs;
-  const jobRows = useMemo(() => visibleJobs(data, mode), [data, mode]);
+  const jobRows = useMemo(() => visibleJobs(data, mode, sort), [data, mode, sort]);
   const jobDoneCount = data?.jobsDone ?? 0;
   const c = theme.colors;
   const s = useMemo(
@@ -581,8 +606,46 @@ export function WindowBInstructionsPanel({ theme }: { theme: PluginTheme }) {
         backgroundColor: c.surface1,
       },
       toggleText: { color: c.foreground, fontSize: 13 },
+      // 並びの切り替えは既存の「完了だけ」と同じ行・同じ大きさに並べる(専用の行を増やさない)。
+      toggleRow: {
+        flexDirection: "row" as const,
+        flexWrap: "wrap" as const,
+        alignItems: "center" as const,
+        gap: 6,
+      },
+      sortGroup: { flexDirection: "row" as const, alignItems: "center" as const, gap: 4 },
+      sortButton: {
+        borderColor: c.border,
+        borderWidth: 1,
+        borderRadius: 6,
+        paddingVertical: 4,
+        paddingHorizontal: 10,
+        backgroundColor: c.surface1,
+      },
+      sortButtonOn: { borderColor: c.foreground, borderWidth: 2, backgroundColor: c.surface2 },
+      sortText: { color: c.foreground, fontSize: 13 },
+      sortTextOn: { color: c.foreground, fontSize: 13, fontWeight: "700" as const },
     }),
     [c],
+  );
+  // 並びの切り替え3つ分の見た目・読み上げ・押したときの動き。JSX の属性で配列や関数をその場で作らずに
+  // 済ませるため、並びが変わったときだけ作り直す(押した機能の判定は oxlint の react-perf)。
+  const sortButtons = useMemo(
+    () =>
+      SORT_MODES.map((m) => {
+        const on = sort === m;
+        return {
+          mode: m,
+          style: on ? [s.sortButton, s.sortButtonOn] : s.sortButton,
+          textStyle: on ? s.sortTextOn : s.sortText,
+          // 押されている=選んでいる。RN Web がこの state を aria-selected/aria-pressed に載せる。
+          state: { selected: on, pressed: on },
+          label: `並び: ${sortLabel(m)}${on ? "(選択中)" : ""}。${sortHint(m)}`,
+          labelShort: sortLabel(m),
+          onPress: () => chooseSort(m),
+        };
+      }),
+    [sort, s, chooseSort],
   );
   // 一覧の読み出し時刻(`generatedAt`)から15分たっていたら、一覧の一番上に目立つ色で出す。時計は1分ごとに
   // 進めて見直す(引けている間は普通は出ない)。
@@ -592,6 +655,8 @@ export function WindowBInstructionsPanel({ theme }: { theme: PluginTheme }) {
   const headCount = hasJobs ? jobCountText(data) : headCountText(data, wide);
   // 仕事の行は limit で切らない(切ると「済み(n件)」の件数と行数が食い違う)ので、注記は従来の行だけ。
   const truncated: string | null = data && !hasJobs ? truncationNote(data, wide) : null;
+  // 指示の行の新しい順では赤が日時に関係なく先頭に来るので、帯・見出しと別に1行で案内する(他は出さない)。
+  const sortNoteText = sortNote(sort, hasJobs);
   const notice = panelNotice(data, error, truncated, s);
   const hiddenAuto = hiddenAutoText(data);
   const truncate = truncated ? <Text style={s.muted}>{truncated}</Text> : null;
@@ -614,16 +679,42 @@ export function WindowBInstructionsPanel({ theme }: { theme: PluginTheme }) {
             橙=受信箱には届いているが、依頼台帳に載っていないか、判断が確認箱に投函されていない(状態を引けない)
           </Text>
         ) : null}
-        <Pressable
-          style={s.toggle}
-          testID="windowb-done-toggle"
-          accessibilityRole="button"
-          onPress={toggleMode}
-        >
-          <Text style={s.toggleText}>
-            {hasJobs ? jobDoneButtonText(mode, jobDoneCount) : doneButtonText(mode, doneCount)}
+        <View style={s.toggleRow}>
+          <Pressable
+            style={s.toggle}
+            testID="windowb-done-toggle"
+            accessibilityRole="button"
+            onPress={toggleMode}
+          >
+            <Text style={s.toggleText}>
+              {hasJobs ? jobDoneButtonText(mode, jobDoneCount) : doneButtonText(mode, doneCount)}
+            </Text>
+          </Pressable>
+          {/* 並びの切り替え。押すたびにその並びへ切り替わる(選んでいるものは太い枠で示す)。
+              押せる要素は必ず `button`(role つきの div にしない): ペインは押した先がボタンでないと
+              「ペイン選択」の処理へ回し、要素を差し替えて click を落とす(2026-11-23 実測)。
+              role="radio" の div では押しても切り替わらなかった。 */}
+          <View style={s.sortGroup} testID="windowb-sort">
+            {sortButtons.map((b) => (
+              <Pressable
+                key={b.mode}
+                style={b.style}
+                testID={`windowb-sort-${b.mode}`}
+                accessibilityRole="button"
+                accessibilityState={b.state}
+                accessibilityLabel={b.label}
+                onPress={b.onPress}
+              >
+                <Text style={b.textStyle}>{b.labelShort}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+        {sortNoteText ? (
+          <Text style={s.muted} testID="windowb-sort-note">
+            {sortNoteText}
           </Text>
-        </Pressable>
+        ) : null}
         {hiddenAuto ? (
           <Text style={s.muted} testID="windowb-hidden-auto">
             {hiddenAuto}

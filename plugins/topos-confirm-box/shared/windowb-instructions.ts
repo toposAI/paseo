@@ -71,12 +71,28 @@ export function headCountText(
   return parts.length > 0 ? parts.join(" / ") : null;
 }
 
-/** 見せ方に合わせた一覧の行(取得前は空)。 */
+/**
+ * 見せ方に合わせた一覧の行(取得前は空)。既定は新しい順。状態順のときは `rowOrder`(赤 → 判断待ち …)を使う。
+ */
 export function visibleRows(
   data: WindowBInstructionsOutput | null,
   mode: ListMode,
+  sort: SortMode = "newest",
 ): WindowBInstruction[] {
-  return data ? filterByMode(rowOrder(data.items), mode) : [];
+  if (!data) return [];
+  if (sort === "status") return filterByMode(rowOrder(data.items), mode);
+  // 既定(新しい順)は、赤(受信箱に届いた)を日時に関係なく先頭の群に置き、その中を新しい順にする。
+  // 純粋な時刻順にすると赤が日時の古い指示の後ろへ埋もれ、「赤 N」の見出しと食い違う
+  // (2026-11-24 出口レビュー指摘1)。仕事の行の「止まっている」と同じ扱い。
+  // 古い順は「古い指示から見る」ための並びなので、時刻だけで並べる(赤を先頭へ寄せない)。
+  // 時刻は行に出す日時(`atText`)の元と同じ。欠け・0 は「一番古い」(jobAt と同じ規約)。
+  const rows = sortBy(
+    data.items,
+    sort,
+    (r) => (typeof r.at === "number" && r.at > 0 ? r.at : 0),
+    sort === "newest" ? alertRank : () => 0,
+  );
+  return filterByMode(rows, mode);
 }
 
 /** 一覧の並び。赤 → 判断待ち → 未登録 → その他 → 完了。同じ群の中は Python の並びのまま(安定ソート)。 */
@@ -109,8 +125,9 @@ function rank(row: {
 
 /**
  * 一覧のうち何件を出しているか。上限で切ったと分からないと「出ている範囲で赤が無い」と読み違える。
- * 注意書き全体を最大2行に収めるため、長い説明は添えず1行に収まる長さにする(並び順の説明は
- * 見出しの要約「赤 N / 未登録 M」と、赤が先頭に来ること自体で足りる)。
+ * 注意書き全体を最大2行に収めるため、長い説明は添えず1行に収まる長さにする(並び順は既定が新しい順で
+ * 赤が先頭に固定で無いため、切り詰めの注記は「上位」= 先頭から何件か、と読める短い文に留め、
+ * 並びの説明は `sortNote` に任せる。2026-11-23)。
  */
 export function truncationNote(data: WindowBInstructionsOutput, omitTotal = false): string | null {
   if (data.total <= data.items.length) return null;
@@ -465,18 +482,138 @@ export function jobStateRank(state: string): number {
 
 /**
  * 見せ方に合わせた仕事の行。既定(active)は済みを隠し、下の「済み(n)」ボタンで済みだけを見せる。
- * 並びは状態の順(サーバの並びが崩れていても画面で直す)。
+ * 並びは `sort`(既定=新しい順)。状態順のときはサーバの並びが崩れていても画面で直す。
  */
-export function visibleJobs(data: WindowBInstructionsOutput | null, mode: ListMode): WindowBJob[] {
+export function visibleJobs(
+  data: WindowBInstructionsOutput | null,
+  mode: ListMode,
+  sort: SortMode = "newest",
+): WindowBJob[] {
   const jobs = data?.jobs;
   if (!jobs) return [];
-  return jobs
-    .filter((j) =>
+  return sortBy(
+    jobs.filter((j) =>
       mode === "active" ? j.state !== WINDOW_B_JOB_STATE.done : j.state === WINDOW_B_JOB_STATE.done,
-    )
-    .map((j, i) => ({ j, i }))
-    .sort((a, b) => jobStateRank(a.j.state) - jobStateRank(b.j.state) || a.i - b.i)
-    .map((x) => x.j);
+    ),
+    sort,
+    (j) => jobAt(j),
+    // 状態の序列は状態順のときだけ。時刻の並びでは止まっている仕事を先へ寄せず、
+    // 「新しい順=指示した時刻の新しいものが上」から外れないようにする(2026-11-24)。
+    sort === "status" ? (j) => jobStateRank(j.state) : () => 0,
+  );
+}
+
+/**
+ * 仕事の行の「指示した時刻」。行に出す日時(`atText`)と同じ元を使う(並びと表示を食い違わせない)。
+ * 古い台帳の行は `at` が欠けるので、束ねた指示の最も古い時刻で代用し、それも無ければ 0(=一番古い)。
+ */
+export function jobAt(job: { at?: number; children?: readonly { at?: number }[] }): number {
+  if (typeof job.at === "number" && job.at > 0) return job.at;
+  const kids = (job.children ?? [])
+    .map((c) => c.at)
+    .filter((t): t is number => typeof t === "number" && t > 0);
+  return kids.length > 0 ? Math.min(...kids) : 0;
+}
+
+/** 一覧の並び。newest=指示した時刻の新しい順 / oldest=古い順 / status=状態の順(同状態は元の順)。 */
+export type SortMode = "newest" | "oldest" | "status";
+
+/** 並びの選択肢(画面の切り替えに出す順)。 */
+export const SORT_MODES: readonly SortMode[] = ["newest", "oldest", "status"];
+
+/** 並びの名前(切り替えのボタンと、読み上げ)。 */
+export function sortLabel(mode: SortMode): string {
+  if (mode === "oldest") return "古い順";
+  if (mode === "status") return "状態順";
+  return "新しい順";
+}
+
+/** 並びの選択肢の説明(押したときに何が起きるかを1行で)。 */
+export function sortHint(mode: SortMode): string {
+  if (mode === "oldest") return "指示した時刻の古い順";
+  if (mode === "status") return statusHint;
+  return "指示した時刻の新しい順";
+}
+
+/**
+ * 状態順の説明。並べ方の元が経路で違う(仕事の行=止まっている/ユーザー待ち/…、仕事の行が無い古いサーバ=
+ * 赤/判断待ち/… の `rowOrder`)ので、どちらの経路でも正しい文にする(2026-11-23 出口レビュー指摘2)。
+ */
+const statusHint = "止まっている・赤が先";
+
+/**
+ * 新しい順の第1段の序列。指示の行は赤(要対応)を日時に関係なく先頭の群へ置く
+ * (見出しの「赤 N」と食い違わせない)。古い順・状態順では使わない。
+ */
+function alertRank(row: { alert?: string | null }): number {
+  return row.alert ? 0 : 1;
+}
+
+/**
+ * 並び替えの注記。並びの名前から読み取れない第1段を1行で伝える。
+ * 指示の行の新しい順だけ、赤が日時に関係なく先頭に来るので、そのこと1行を添える。
+ * 仕事の行(止まっている・赤が先頭)と古い順・状態順は、並びの名前どおりなので出さない。
+ */
+export function sortNote(sort: SortMode, hasJobs = false): string | null {
+  if (sort !== "newest" || hasJobs) return null;
+  return "赤の指示は、日時に関係なく先頭に出ます";
+}
+
+/** 知らない値・壊れた値は既定(新しい順)へ倒す。 */
+export function asSortMode(value: unknown): SortMode {
+  return SORT_MODES.includes(value as SortMode) ? (value as SortMode) : "newest";
+}
+
+/** 選んだ並びを覚える端末の置き場。 */
+export const SORT_STORAGE_KEY = "topos.windowb.instructions.sort";
+
+/** localStorage のうち使う2つ(試験で偽物を渡せるよう形だけ縛る)。 */
+export interface SortStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+/** 覚えた並びを読む。Storage が無い・読めない・知らない値なら既定(新しい順)。 */
+export function loadStoredSort(storage: SortStorage | null | undefined): SortMode {
+  try {
+    return asSortMode(storage?.getItem(SORT_STORAGE_KEY));
+  } catch {
+    return "newest";
+  }
+}
+
+/** 並びを覚える。書けないときは false(一覧はそのまま動かす)。 */
+export function saveStoredSort(storage: SortStorage | null | undefined, mode: SortMode): boolean {
+  try {
+    if (!storage) return false;
+    storage.setItem(SORT_STORAGE_KEY, mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 並べ替え。`time` は指示した時刻(epoch秒)。`rank` は第1段の序列(小さいほど上)で、
+ * 状態順では状態の序列、新しい順/古い順では「上に出すべき行」(赤・止まっている)を 0 にする。
+ * つまり時刻順でも、先頭に出すべき行は日時に関係なく群として先に来る。
+ * 同じ値どうしは元の並び(サーバの並び=安定)を保つ。
+ */
+function sortBy<T>(
+  rows: readonly T[],
+  sort: SortMode,
+  time: (row: T) => number,
+  rankOf: (row: T) => number,
+): T[] {
+  const keyed = rows.map((row, i) => ({ row, i }));
+  const byRank = (a: { row: T }, b: { row: T }) => rankOf(a.row) - rankOf(b.row);
+  if (sort === "status") {
+    return keyed.sort((a, b) => byRank(a, b) || a.i - b.i).map((x) => x.row);
+  }
+  const sign = sort === "oldest" ? 1 : -1;
+  return keyed
+    .sort((a, b) => byRank(a, b) || sign * (time(a.row) - time(b.row)) || a.i - b.i)
+    .map((x) => x.row);
 }
 
 /**
