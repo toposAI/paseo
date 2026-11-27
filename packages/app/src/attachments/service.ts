@@ -118,6 +118,12 @@ export async function encodeAttachmentsForSend(
     }),
   );
 
+  // A failed encode must not vanish silently: fail the send so the composer shows the error.
+  if (encoded.some((entry) => entry === null)) {
+    throw new Error(
+      "添付画像の読み込みに失敗したため送信できませんでした。画像を選び直してください。",
+    );
+  }
   const valid = encoded.filter(
     (entry): entry is { data: string; mimeType: string } => entry !== null,
   );

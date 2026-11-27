@@ -1,6 +1,7 @@
 import { getForgeDefinitionOrNeutral } from "@getpaseo/protocol/forge-manifest";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import type { AgentPromptContentBlock, AgentPromptInput } from "./agent-sdk-types.js";
+import { normalizeImageForModel } from "./prompt-image-normalize.js";
 
 const REVIEW_LINE_MARKERS = { add: "+", remove: "-", context: " " } as const;
 
@@ -31,7 +32,23 @@ export function buildAgentPrompt(
     blocks.push({ type: "text", text: normalized });
   }
   for (const image of images ?? []) {
-    blocks.push({ type: "image", data: image.data, mimeType: image.mimeType });
+    const normalizedImage = normalizeImageForModel(image);
+    if (normalizedImage.ok) {
+      blocks.push({
+        type: "image",
+        data: normalizedImage.data,
+        mimeType: normalizedImage.mimeType,
+      });
+    } else {
+      // Never drop an image silently: log it and leave a visible note in the prompt.
+      console.warn(
+        `[paseo] image attachment not delivered (${normalizedImage.mimeType}): ${normalizedImage.reason}`,
+      );
+      blocks.push({
+        type: "text",
+        text: `[添付画像を届けられませんでした: 形式 ${normalizedImage.mimeType || "不明"} — ${normalizedImage.reason}。ユーザーへこの旨を伝え、PNGまたはJPEGでの再送を案内してください]`,
+      });
+    }
   }
   blocks.push(...otherAttachments);
   return blocks;

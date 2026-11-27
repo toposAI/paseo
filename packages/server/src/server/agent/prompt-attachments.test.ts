@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   buildAgentBranchNameSeed,
@@ -7,6 +11,37 @@ import {
 } from "./prompt-attachments.js";
 
 describe("prompt attachments", () => {
+  it("converts HEIC images to JPEG and never drops unsupported ones silently", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "heic-test-"));
+    try {
+      const png = path.join(dir, "a.png");
+      const heic = path.join(dir, "a.heic");
+      writeFileSync(
+        png,
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          "base64",
+        ),
+      );
+      execFileSync("/usr/bin/sips", ["-s", "format", "heic", png, "--out", heic], {
+        stdio: "ignore",
+      });
+      const data = readFileSync(heic).toString("base64");
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const blocks = buildAgentPrompt("hi", [
+        { data, mimeType: "image/heic" },
+        { data: "xx", mimeType: "image/x-unknown" },
+      ]) as Array<{ type: string; mimeType?: string; text?: string }>;
+      expect(blocks[1]).toMatchObject({ type: "image", mimeType: "image/jpeg" });
+      expect(blocks[2].type).toBe("text");
+      expect(blocks[2].text).toContain("届けられませんでした");
+      expect(warn).toHaveBeenCalledTimes(1);
+      warn.mockRestore();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("places fork history before the new user prompt", () => {
     const chatHistory = {
       type: "text" as const,
