@@ -977,11 +977,24 @@ export function CardChatPane({
               }
             }
             // 溜められなかった発言は、宛先の画面に出さずサーバー経由で送る(画像添付だけは本文しか運べないので
-            // 従来どおり直接送る)。隠して送れなかったときだけ直接送信へ倒す=届かない経路は作らない。
-            const silent = opts
-              ? { ok: false }
-              : await silentSendRpc({ dest: to, text: outgoing }).catch(() => ({ ok: false }));
-            if (!silent.ok) await getPaseoClient(serverId).agents.ref(to).send(outgoing, opts);
+            // 従来どおり直接送る)。隠して送れなかったときに見える直接送信へ倒さない(2026-11-26 ユーザー再指摘
+            // 「確認箱の返信はこのチャットに出さないで」/ ui-53a3cabd93)。失敗は下の catch で画面の送信失敗として
+            // 返し、利用者が送り直せる(届かない経路は作らない=黙って落とさない)。
+            if (opts) {
+              await getPaseoClient(serverId).agents.ref(to).send(outgoing, opts);
+            } else {
+              let silent = await silentSendRpc({ dest: to, text: outgoing }).catch(() => ({
+                ok: false,
+              }));
+              if (!silent.ok)
+                silent = await silentSendRpc({ dest: to, text: outgoing }).catch(() => ({
+                  ok: false,
+                }));
+              if (!silent.ok)
+                throw new Error(
+                  "宛先へ静かに送れませんでした(画面に出さないため直接送信はしません)。もう一度送ってください",
+                );
+            }
             askedId = askedHere;
           } catch (e) {
             // 届かなかった先の質問記録は取り消す(届いていない質問に催促が飛ばないように)。
