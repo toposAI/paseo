@@ -1082,6 +1082,8 @@ export const windowBInstructionsRpc = defineRpc({
           children: z.array(
             z.object({
               key: z.string(),
+              /** 同じ鍵の items と同じ値で、送らなかった欄(`shared/windowb-compact.ts` で戻す)。 */
+              same: z.array(z.string()).optional(),
               at: z.number().optional(),
               atText: z.string().optional(),
               text: z.string().optional(),

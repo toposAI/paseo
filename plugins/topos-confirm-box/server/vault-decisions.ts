@@ -171,11 +171,88 @@ export function readRegistryEntries(dir: string): RegistryEntry[] {
   }
 }
 
+let registryCache: { key: string; rows: RegistryEntry[] } | null = null;
+let routingCache: { key: string; value: RoutingContext } | null = null;
+
+/** 振り先の材料。登録簿(約10MB)は変わったときだけ読む。中身が同じなら同じ物を返す。 */
 export function readRoutingContext(env: NodeJS.ProcessEnv = process.env): RoutingContext {
-  return {
-    registry: readRegistryEntries(resolveConfirmBoxDir(env)),
-    domainCoordinators: readDomainCoordinators(coordinatorStateDir(env)),
+  const dir = resolveConfirmBoxDir(env);
+  let mark = `${dir}:-`;
+  try {
+    const st = fs.statSync(path.join(dir, CHILD_THREADS_FILE));
+    mark = `${dir}:${st.size}:${st.mtimeMs}:${st.ino}`;
+  } catch {
+    // 無い
+  }
+  if (registryCache?.key !== mark) {
+    registryCache = { key: mark, rows: readRegistryEntries(dir) };
+  }
+  const domainCoordinators = readDomainCoordinators(coordinatorStateDir(env));
+  const key = `${mark}|${JSON.stringify(domainCoordinators)}`;
+  if (routingCache?.key !== key) {
+    routingCache = { key, value: { registry: registryCache.rows, domainCoordinators } };
+  }
+  return routingCache.value;
+}
+
+interface NoteCache {
+  stamp: string;
+  text: string;
+  claimKeys: string[];
+  routing: RoutingContext;
+  item: ConfirmBoxItem | null;
+}
+/** 判断ノート1件の控え(ファイル名+更新時刻+大きさが同じなら読み直さない)。 */
+const noteCache = new Map<string, NoteCache>();
+let noteReads = 0;
+/** 試験用: 判断ノートを実際に読んだ回数。 */
+export function vaultNoteReads(): number {
+  return noteReads;
+}
+
+/** 控えの物は渡さない(呼び手の書き換えが次の読みへ漏れる)。 */
+function copyOf(item: ConfirmBoxItem | null): ConfirmBoxItem | null {
+  return item ? { ...item } : null;
+}
+
+function readNote(full: string, st: fs.Stats, routing: RoutingContext): NoteCache {
+  const mark = `${st.size}:${st.mtimeMs}:${st.ctimeMs}:${st.ino}`;
+  const hit = noteCache.get(full);
+  if (hit && hit.stamp === mark) {
+    if (hit.routing !== routing) {
+      // 振り先の材料が変わった: 本文は読み直さず組み直すだけ
+      hit.item = parseDecisionNote(hit.text, st.mtimeMs, routing);
+      hit.routing = routing;
+    }
+    return hit;
+  }
+  const text = fs.readFileSync(full, "utf8");
+  noteReads += 1;
+  const next = {
+    stamp: mark,
+    text,
+    claimKeys: claimableKeys(text),
+    routing,
+    item: parseDecisionNote(text, st.mtimeMs, routing),
   };
+  noteCache.set(full, next);
+  return next;
+}
+
+function isDecided(stateName: string, rejectedAt: string | undefined): boolean {
+  return stateName === "answered" || (stateName === "superseded" && !!rejectedAt);
+}
+
+function noteSummary(stateName: string, rawMaterials: string | undefined, background: string) {
+  if (stateName !== "waiting_materials") {
+    return background.split("\n").find((l) => l.trim()) ?? "";
+  }
+  const materials = rawMaterials && rawMaterials !== "null" ? rawMaterials : "";
+  return `【材料待ち】${materials || "材料が揃うのを待っています"}`;
+}
+
+function parseSubrank(raw: string | undefined): number {
+  return /^-?\d+$/.test(raw ?? "") ? Number(raw) : 0;
 }
 
 export function parseDecisionNote(
@@ -190,18 +267,12 @@ export function parseDecisionNote(
   if (!id || !NOTE_ID.test(id)) return null;
   const stateName = (front.state ?? "").toLowerCase();
   // 決定済み(answered / 却下の superseded)も項目にする。state は approved、決めた時刻を decidedAt に載せる。
-  const decided =
-    stateName === "answered" || (stateName === "superseded" && !!front.rejected_at);
+  const decided = isDecided(stateName, front.rejected_at);
   if (!SHOWN_STATES.has(stateName) && !decided) return null;
   const title = /^#\s+(.+)$/m.exec(body)?.[1].trim() ?? id;
   const background = section(body, "背景");
   const { options, recommended } = parseOptions(section(body, "選択肢と推奨"));
-  const waiting = stateName === "waiting_materials";
-  const materials = front.materials && front.materials !== "null" ? front.materials : "";
-  const summaryBase = background.split("\n").find((l) => l.trim()) ?? "";
-  const summary = waiting
-    ? `【材料待ち】${materials || "材料が揃うのを待っています"}`
-    : summaryBase;
+  const summary = noteSummary(stateName, front.materials, background);
   const key = `${VAULT_KEY_PREFIX}${id}`;
   const threads = parseThreads(text);
   const destination = resolveCardDestination(
@@ -213,7 +284,7 @@ export function parseDecisionNote(
     id: `pending:${key}`,
     kind: "pending",
     priority: normalizePriority(front.priority),
-    subrank: /^-?\d+$/.test(front.subrank ?? "") ? Number(front.subrank) : 0,
+    subrank: parseSubrank(front.subrank),
     group: null,
     subject: title.slice(0, SUBJECT_MAX),
     summary: summary.slice(0, SUMMARY_MAX),
@@ -329,6 +400,57 @@ export function readHeldNotes(
   return held;
 }
 
+interface NoteTally {
+  items: ConfirmBoxItem[];
+  decided: ConfirmBoxItem[];
+  skipped: { name: string; reason: string }[];
+  seen: Set<string>;
+  claimed: Set<string>;
+  claimedBy: Record<string, string>;
+  waiting: number;
+}
+
+/** ノート1件を読んで集計へ入れる。読めないときは投げる(呼び手が skipped に数える)。 */
+function collectNote(
+  tally: NoteTally,
+  dir: string,
+  name: string,
+  routing: RoutingContext,
+  heldNotes: ReadonlyMap<string, string>,
+): void {
+  const { items, decided, skipped, seen, claimed, claimedBy } = tally;
+  const full = path.join(dir, name);
+  const st = fs.statSync(full);
+  if (!st.isFile() || st.size > MAX_BYTES) {
+    skipped.push({ name, reason: "ファイルでない/大きすぎる" });
+    return;
+  }
+  const { text, claimKeys, item: cached } = readNote(full, st, routing);
+  for (const k of claimKeys) claimed.add(k);
+  const item = copyOf(cached);
+  if (!item) return; // open/waiting_materials 以外・frontmatter なしは対象外(欠落ではない)
+  // ファイル名と id が違うノートは、回答の書き先が別ノートになるので出さない
+  if (
+    `${(item.key ?? "").slice(VAULT_KEY_PREFIX.length)}.md` !== name ||
+    seen.has(item.key ?? "")
+  ) {
+    skipped.push({ name, reason: "id がファイル名と違う/重複" });
+    return;
+  }
+  seen.add(item.key ?? "");
+  if (item.state === "approved") {
+    decided.push(item); // 決定済み。claim も材料待ちの数にも入れない(従来どおり)
+    return;
+  }
+  for (const k of claimKeys) claimedBy[k] = item.key ?? "";
+  if (/^waiting_materials$/i.test(splitFrontmatter(text)?.front.state ?? "")) {
+    tally.waiting += 1;
+    return;
+  }
+  const onHold = heldNotes.get(name.replace(/\.md$/, ""));
+  items.push(onHold ? { ...item, onHold } : item);
+}
+
 /** 判断ノートを読む。**例外を投げない**(読めない時は error に理由を入れる)。 */
 export function readVaultDecisions(env: NodeJS.ProcessEnv = process.env): VaultDecisionRead {
   let dir = "";
@@ -348,40 +470,10 @@ export function readVaultDecisions(env: NodeJS.ProcessEnv = process.env): VaultD
     const seen = new Set<string>();
     const claimed = new Set<string>();
     const claimedBy: Record<string, string> = {};
-    let waiting = 0;
+    const tally: NoteTally = { items, decided, skipped, seen, claimed, claimedBy, waiting: 0 };
     for (const name of names) {
       try {
-        const full = path.join(dir, name);
-        const st = fs.statSync(full);
-        if (!st.isFile() || st.size > MAX_BYTES) {
-          skipped.push({ name, reason: "ファイルでない/大きすぎる" });
-          continue;
-        }
-        const text = fs.readFileSync(full, "utf8");
-        const claimKeys = claimableKeys(text);
-        for (const k of claimKeys) claimed.add(k);
-        const item = parseDecisionNote(text, st.mtimeMs, routing);
-        if (!item) continue; // open/waiting_materials 以外・frontmatter なしは対象外(欠落ではない)
-        // ファイル名と id が違うノートは、回答の書き先が別ノートになるので出さない
-        if (
-          `${(item.key ?? "").slice(VAULT_KEY_PREFIX.length)}.md` !== name ||
-          seen.has(item.key ?? "")
-        ) {
-          skipped.push({ name, reason: "id がファイル名と違う/重複" });
-          continue;
-        }
-        seen.add(item.key ?? "");
-        if (item.state === "approved") {
-          decided.push(item); // 決定済み。claim も材料待ちの数にも入れない(従来どおり)
-          continue;
-        }
-        for (const k of claimKeys) claimedBy[k] = item.key ?? "";
-        if (/^waiting_materials$/i.test(splitFrontmatter(text)?.front.state ?? "")) {
-          waiting += 1;
-          continue;
-        }
-        const onHold = heldNotes.get(name.replace(/\.md$/, ""));
-        items.push(onHold ? { ...item, onHold } : item);
+        collectNote(tally, dir, name, routing, heldNotes);
       } catch {
         skipped.push({ name, reason: "読めない" });
       }
@@ -393,22 +485,26 @@ export function readVaultDecisions(env: NodeJS.ProcessEnv = process.env): VaultD
       error: null,
       dir,
       skipped,
-      waiting,
+      waiting: tally.waiting,
       claimedKeys: [...claimed],
       claimedBy,
     };
   } catch (error) {
-    return {
-      items: [],
-      decided: [],
-      error: (error as Error).message,
-      dir,
-      skipped: [],
-      waiting: 0,
-      claimedKeys: [],
-      claimedBy: {},
-    };
+    return failedRead(dir, error);
   }
+}
+
+function failedRead(dir: string, error: unknown): VaultDecisionRead {
+  return {
+    items: [],
+    decided: [],
+    error: (error as Error).message,
+    dir,
+    skipped: [],
+    waiting: 0,
+    claimedKeys: [],
+    claimedBy: {},
+  };
 }
 
 // ---------------------------------------------------------------- 箱側の旧judgment行を隠す
@@ -605,6 +701,32 @@ export function answerVaultDecision(
   return file;
 }
 
+function resolveReopenTarget(key: string, env: NodeJS.ProcessEnv) {
+  const id = key.slice(VAULT_KEY_PREFIX.length);
+  if (!NOTE_ID.test(id)) throw new Error(`判断ノートの id が不正です: ${id}`);
+  const dir = resolveDecisionDir(env);
+  const file = path.join(dir, `${id}.md`);
+  if (path.dirname(path.resolve(file)) !== path.resolve(dir) || isBackupPath(file)) {
+    throw new Error("書き込み先が判断ノートのディレクトリの外です");
+  }
+  if (isBackupPath(fs.realpathSync(dir)) || fs.lstatSync(file).isSymbolicLink()) {
+    throw new Error("書き込み先がバックアップまたはシンボリックリンクです");
+  }
+  return { id, dir, file };
+}
+
+function appendReopenHistory(fm: string[], date: string): void {
+  const entry = `- ${JSON.stringify(`${date} (user: 確認箱で決定を戻した)`)}`;
+  const hi = fm.findIndex((l) => l.startsWith("modified_history:"));
+  if (hi < 0) fm.push("modified_history:", entry);
+  else {
+    if (/^modified_history:\s*\[\s*\]\s*$/.test(fm[hi])) fm[hi] = "modified_history:";
+    let at = hi + 1;
+    while (at < fm.length && /^\s*- /.test(fm[at])) at += 1;
+    fm.splice(at, 0, entry);
+  }
+}
+
 /**
  * 決定済みの判断ノートを open へ戻す(確認箱の「戻す」)。**回答原文の行は消さない**。
  * state を open にし、`answered_at`/`rejected_at`/`route` は外して `reopened_at` を足す
@@ -617,16 +739,7 @@ export function reopenVaultDecision(
   env: NodeJS.ProcessEnv = process.env,
 ): { file: string; prev: string; threadId: string | null; threads: string[] } {
   if (!key.startsWith(VAULT_KEY_PREFIX)) throw new Error("Vault の判断ノートではありません");
-  const id = key.slice(VAULT_KEY_PREFIX.length);
-  if (!NOTE_ID.test(id)) throw new Error(`判断ノートの id が不正です: ${id}`);
-  const dir = resolveDecisionDir(env);
-  const file = path.join(dir, `${id}.md`);
-  if (path.dirname(path.resolve(file)) !== path.resolve(dir) || isBackupPath(file)) {
-    throw new Error("書き込み先が判断ノートのディレクトリの外です");
-  }
-  if (isBackupPath(fs.realpathSync(dir)) || fs.lstatSync(file).isSymbolicLink()) {
-    throw new Error("書き込み先がバックアップまたはシンボリックリンクです");
-  }
+  const { id, dir, file } = resolveReopenTarget(key, env);
   const text = fs.readFileSync(file, "utf8");
   const parsed = splitFrontmatter(text);
   if (!parsed || parsed.front.id !== id) throw new Error("判断ノートの frontmatter を読めません");
@@ -646,15 +759,7 @@ export function reopenVaultDecision(
   };
   setKey("state", "open");
   setKey("reopened_at", iso);
-  const entry = `- ${JSON.stringify(`${date} (user: 確認箱で決定を戻した)`)}`;
-  const hi = fm.findIndex((l) => l.startsWith("modified_history:"));
-  if (hi < 0) fm.push("modified_history:", entry);
-  else {
-    if (/^modified_history:\s*\[\s*\]\s*$/.test(fm[hi])) fm[hi] = "modified_history:";
-    let at = hi + 1;
-    while (at < fm.length && /^\s*- /.test(fm[at])) at += 1;
-    fm.splice(at, 0, entry);
-  }
+  appendReopenHistory(fm, date);
   const rest = lines.slice(end + 1);
   const hIdx = rest.findIndex((l) => /^##\s+回答原文/.test(l));
   const undoLine = `- 「${date} (確認箱): 決定を戻しました(未回答に戻る。上の回答の行は記録として残す)」`;
@@ -664,11 +769,7 @@ export function reopenVaultDecision(
     while (j < rest.length && !/^##\s/.test(rest[j])) j += 1;
     rest.splice(j, 0, undoLine);
   }
-  const prev =
-    rest
-      .slice(Math.max(hIdx, 0))
-      .filter((l) => /^-\s*「.*(選択|却下)/.test(l))
-      .pop() ?? "";
+  const prev = rest.slice(Math.max(hIdx, 0)).findLast((l) => /^-\s*「.*(選択|却下)/.test(l)) ?? "";
   const out = ["---", ...fm, "---", ...rest].join("\n");
   const tmp = path.join(dir, `.${id}.md.tmp-${process.pid}`);
   fs.writeFileSync(tmp, out, { mode: 0o644 });

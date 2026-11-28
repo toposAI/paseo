@@ -610,6 +610,15 @@ describe("confirm-box routes", () => {
     expect((await fetch(`${base}/items/missing/image/0`)).status).toBe(404);
   });
 
+  test("items は受けられる相手には gzip で返し、そうでなければ素で返す", async () => {
+    const zipped = await fetch(`${base}/items`, { headers: { "Accept-Encoding": "gzip" } });
+    expect(zipped.headers.get("content-encoding")).toBe("gzip");
+    expect(zipped.headers.get("content-type")).toContain("application/json");
+    const plain = await fetch(`${base}/items`, { headers: { "Accept-Encoding": "identity" } });
+    expect(plain.headers.get("content-encoding")).toBeNull();
+    expect(await zipped.json()).toEqual(await plain.json());
+  });
+
   test("ページ・summary・items・ack・ack-all・外部受信・health", async () => {
     const page = await fetch(`${base}/`);
     expect(page.headers.get("content-type")).toContain("text/html");
