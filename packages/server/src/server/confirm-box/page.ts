@@ -439,6 +439,7 @@ export function renderConfirmBoxPage(options: { serverId?: string } = {}): strin
   function render(data) {
     if (!data) return;
     lastData = data;
+    renderedText = JSON.stringify(data);
     var s = data.summary;
     var count = document.getElementById("count");
     count.textContent = String(s.unread);
@@ -478,13 +479,15 @@ export function renderConfirmBoxPage(options: { serverId?: string } = {}): strin
     (data.items || []).forEach(function (it) { if (chatOpen[it.id]) loadChat(it); });
   }
 
+  var renderedText = "";
   function load() {
     return api("/items?view=" + (showAll.checked ? "all" : "active") + "&limit=200")
       .then(function (d) {
         statusEl.textContent = "更新 " + fmt(Date.now());
         statusEl.className = "meta";
         lastData = d;
-        if (!isTyping()) render(d);
+        // 前回と同じ応答なら作り直さない(200枚の作り直しを避ける)
+        if (!isTyping() && JSON.stringify(d) !== renderedText) render(d);
         refreshChats(d);
       })
       .catch(function (e) { statusEl.textContent = "読込失敗: " + e.message; statusEl.className = "meta stale"; });

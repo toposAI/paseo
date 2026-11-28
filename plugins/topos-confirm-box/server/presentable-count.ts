@@ -20,12 +20,12 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { badgeSources } from "./stamp-sources.js";
+import { fileStamp, stampedCache } from "./stamped-cache.js";
 
 const DEFAULT_PYTHON = "/Library/Developer/CommandLineTools/usr/bin/python3";
 const DEFAULT_CLI_DIR = path.join(os.homedir(), "repos", "ToposAI-Mini-Project");
 const CLI_TIMEOUT_MS = 10_000;
-/** 数字を取り直す最短間隔。3か所(画面・ヘッダ・下部バー)が30秒毎に同じ数字を引くため */
-const CACHE_MS = 10_000;
 
 /** 窓口Aがいま出せる件数(1/0)を返す関数。null=数えられない(0件と区別する)。 */
 export type PresentableRunner = () => Promise<number | null>;
@@ -167,31 +167,37 @@ export function resolveBadgeCounter(env: NodeJS.ProcessEnv = process.env): Badge
     });
 }
 
+/** 読む元が変わらなくても取り直す間隔(印の期限・カードの寿命など時刻だけで変わる分)。 */
+const MAX_AGE_MS = 120_000;
+/** 数えられなかった(打ち切り等)ときに取り直すまでの間隔。 */
+const RETRY_UNKNOWN_MS = 10_000;
+
 /**
- * 同じ数字を短時間キャッシュする(3か所が30秒毎に引くため、python の起動を1回にまとめる)。
- * 取り直し専用の経路は持たない(バッジは読むだけで、窓口の台帳を書かない)。
+ * 同じ数字を、読む元のファイルが変わらない限り使い回す(python を起動しない)。
+ * 変わったら前回の値をすぐ返して裏で取り直す。初回と書き込み直後(`invalidate`)だけ待つ。
+ * 数えられなかった値(`isKnown` が偽)は前回の数を上書きせず、前回が無いときだけ短時間返す。
  */
 export function cachedPresentableCounter<T = number | null>(
   runner: (() => Promise<T>) | null,
-  cacheMs: number = CACHE_MS,
-  now: () => number = Date.now,
-): (() => Promise<T>) | null {
+  options: { stamp?: () => Promise<string>; maxAgeMs?: number; now?: () => number } = {},
+): ((() => Promise<T>) & { invalidate(): void }) | null {
   if (!runner) return null;
-  let at = 0;
-  let value = undefined as T;
-  let inflight: Promise<T> | null = null;
-  return () => {
-    if (at && now() - at < cacheMs) return Promise.resolve(value);
-    if (inflight) return inflight;
-    inflight = runner()
-      .then((v) => {
-        at = now();
-        value = v;
-        return v;
-      })
-      .finally(() => {
-        inflight = null;
-      });
-    return inflight;
-  };
+  const cache = stampedCache<T>({
+    stamp: options.stamp ?? (() => fileStamp(badgeSources())),
+    run: () => runner(),
+    maxAgeMs: options.maxAgeMs ?? MAX_AGE_MS,
+    serveStale: true,
+    cacheable: isKnown,
+    retryMs: RETRY_UNKNOWN_MS,
+    now: options.now,
+  });
+  return Object.assign(() => cache.get(), { invalidate: () => cache.invalidate() });
+}
+
+function isKnown(value: unknown): boolean {
+  if (value && typeof value === "object") {
+    const v = value as Partial<BadgeCounts>;
+    return !(v.presentable === null && v.total === null && v.answerableIds === null);
+  }
+  return value !== null;
 }

@@ -1,3 +1,5 @@
+import { gzip } from "node:zlib";
+
 import type express from "express";
 
 import {
@@ -14,6 +16,24 @@ import {
   type ConfirmBoxDepth,
   type ConfirmBoxStore,
 } from "./store.js";
+
+/** 一覧は15秒ごとに数百KBを返すので、受けられる相手には gzip で返す(圧縮は本体の外で非同期)。 */
+function sendJsonCompressed(req: express.Request, res: express.Response, body: unknown): void {
+  const text = JSON.stringify(body);
+  res.type("application/json");
+  res.vary("Accept-Encoding");
+  if (!req.acceptsEncodings().includes("gzip")) {
+    res.send(text);
+    return;
+  }
+  gzip(text, (error, zipped) => {
+    if (error) {
+      res.send(text);
+      return;
+    }
+    res.set("Content-Encoding", "gzip").send(zipped);
+  });
+}
 
 /**
  * 確認箱のHTTP API。パスは /api/confirm-box/ 配下(web-ui の SPA fallback は /api/ を除外するため
@@ -54,7 +74,7 @@ export function registerConfirmBoxRoutes(options: {
       }
       return Object.assign(rest, { imageCount: images.length });
     });
-    res.json({ items, summary: store.summary() });
+    sendJsonCompressed(req, res, { items, summary: store.summary() });
   });
 
   /** 項目に添えられた画像1枚。ページは同じ origin から読むので端末は外部へ出ない。 */

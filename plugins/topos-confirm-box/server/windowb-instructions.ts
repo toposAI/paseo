@@ -1,7 +1,7 @@
 /**
  * 窓口Bの指示の一覧を Python から引く(`antigravity/utils/window_b_instruction_panel.py` の CLI、JSON 1行)。
  * 確認箱のバッジ(`presentable-count.ts`)と同じ形: チェックアウトの場所と python を設定で変えられ、
- * 数秒キャッシュして、取れなければ例外(空の一覧として出さない)。
+ * 読む元が変わらない限り控えを返し、取れなければ例外(空の一覧として出さない)。
  *
  * 設定(どちらも未設定なら既定):
  * - TOPOS_CONFIRM_BOX_JUDGMENT_CLI_DIR … ToposAI-Mini-Project のチェックアウトの根(確認箱と同じ設定を使う)
@@ -16,6 +16,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { WindowBInstructionsOutput } from "../shared/contract.js";
+import { instructionSources } from "./stamp-sources.js";
+import { type CacheEntry, fileStamp, stampedCache } from "./stamped-cache.js";
 
 const DEFAULT_PYTHON = "/Library/Developer/CommandLineTools/usr/bin/python3";
 const DEFAULT_CLI_DIR = path.join(os.homedir(), "repos", "ToposAI-Mini-Project");
@@ -25,12 +27,8 @@ const DEFAULT_CLI_DIR = path.join(os.homedir(), "repos", "ToposAI-Mini-Project")
  * 遅いときは前回の内容が出たまま待つ)。
  */
 const CLI_TIMEOUT_MS = 30_000;
-/**
- * 30秒毎の自動更新と手動の再読み込みが重ならないよう、短い間は同じ結果を返す。
- * 画面は30秒ごとにしか聞かないので、8秒では毎回作り直していた。35秒に伸ばして
- * 定常時の実行をほぼ1回/30秒にする(手動の再読み込みも35秒までは同じ内容)。
- */
-const CACHE_MS = 35_000;
+/** 読む元が変わらなくても取り直す間隔(経過時間の欄・子スレの生き死にのため)。 */
+const MAX_AGE_MS = 120_000;
 
 export type WindowBRunner = (limit: number) => Promise<WindowBInstructionsOutput>;
 
@@ -100,23 +98,50 @@ export function resolveWindowBRunner(env: NodeJS.ProcessEnv = process.env): Wind
  */
 export function cachedWindowBRunner(
   runner: WindowBRunner,
-  cacheMs: number = CACHE_MS,
-  now: () => number = Date.now,
-): WindowBRunner {
-  const cache = new Map<number, { at: number; value: WindowBInstructionsOutput }>();
-  const inflight = new Map<number, Promise<WindowBInstructionsOutput>>();
-  return (limit) => {
-    const hit = cache.get(limit);
-    if (hit && now() - hit.at < cacheMs) return Promise.resolve(hit.value);
-    const running = inflight.get(limit);
-    if (running) return running;
-    const p = runner(limit)
-      .then((v) => {
-        cache.set(limit, { at: now(), value: v });
-        return v;
-      })
-      .finally(() => inflight.delete(limit));
-    inflight.set(limit, p);
-    return p;
-  };
+  options: {
+    /** 読む元の指紋。 */
+    stamp?: () => Promise<string>;
+    /** 結果の控えを置くフォルダ(Paseo 本体の再起動後も前回の内容を先に出す)。無ければ置かない。 */
+    cacheDir?: string | null;
+    maxAgeMs?: number;
+    now?: () => number;
+  } = {},
+): WindowBRunner & { invalidate(): void } {
+  const stamp = options.stamp ?? (() => fileStamp(instructionSources()));
+  const dir = options.cacheDir ?? null;
+  const file = (key: string) => path.join(dir ?? "", `windowb_instructions_${key}.json`);
+  const cache = stampedCache<WindowBInstructionsOutput>({
+    stamp,
+    run: (key) => runner(Number(key)),
+    maxAgeMs: options.maxAgeMs ?? MAX_AGE_MS,
+    serveStale: true,
+    now: options.now,
+    load: dir
+      ? (key) => {
+          try {
+            const saved = JSON.parse(
+              fs.readFileSync(file(key), "utf8"),
+            ) as CacheEntry<WindowBInstructionsOutput>;
+            return Array.isArray(saved?.value?.items) && typeof saved.at === "number"
+              ? saved
+              : null;
+          } catch {
+            return null;
+          }
+        }
+      : undefined,
+    save: dir
+      ? (key, entry) => {
+          const tmp = `${file(key)}.tmp${process.pid}`;
+          fs.promises
+            .mkdir(dir, { recursive: true })
+            .then(() => fs.promises.writeFile(tmp, JSON.stringify(entry)))
+            .then(() => fs.promises.rename(tmp, file(key)))
+            .catch(() => {}); // 置けなくても一覧は返す
+        }
+      : undefined,
+  });
+  return Object.assign((limit: number) => cache.get(String(limit)), {
+    invalidate: () => cache.invalidate(),
+  });
 }

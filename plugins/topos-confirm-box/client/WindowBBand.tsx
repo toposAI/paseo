@@ -11,6 +11,7 @@ import { Pressable, Text } from "react-native";
 import { useRpc } from "@getpaseo/plugin/client";
 import type { PluginWorkspaceBandProps } from "@getpaseo/plugin/client";
 import { windowBInstructionsRpc, type WindowBInstructionsOutput } from "../shared/contract.js";
+import { expandInstructionJobs } from "../shared/windowb-compact.js";
 import { keepLastOnFailure } from "../shared/windowb-instructions.js";
 import { bandText } from "../shared/windowb-band.js";
 
@@ -23,8 +24,13 @@ function useBandData(): WindowBInstructionsOutput | null {
     let alive = true;
     const tick = () =>
       list({ limit: 100 })
-        .then((next) => {
-          if (alive) setData((prev) => keepLastOnFailure(prev, { ok: true, data: next }).data);
+        .then((res) => {
+          if (alive) {
+            setData(
+              (prev) =>
+                keepLastOnFailure(prev, { ok: true, data: expandInstructionJobs(res) }).data,
+            );
+          }
           return null;
         })
         .catch((e: unknown) => {

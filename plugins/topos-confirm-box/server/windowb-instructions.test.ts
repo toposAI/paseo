@@ -82,27 +82,51 @@ test("読めない出力は失敗として投げる(0件に丸めない)", async
   await assert.rejects(() => runner(40));
 });
 
-test("短い間は同じ結果を返し、同じ上限の同時呼び出しは1回にまとめる", async () => {
+test("読む元が同じ間は python を起こさない。変わったら前回をすぐ返し、裏で取り直す", async () => {
   let calls = 0;
   let clock = 1_000;
+  let stamp = "a";
   const runner: WindowBRunner = async () => {
     calls += 1;
     return { ...EMPTY, total: calls };
   };
-  const cached = cachedWindowBRunner(runner, 8_000, () => clock);
-  // 同時に2回 → python は1回
+  const cached = cachedWindowBRunner(runner, {
+    stamp: async () => stamp,
+    maxAgeMs: 120_000,
+    now: () => clock,
+  });
   const [a, b] = await Promise.all([cached(40), cached(40)]);
   assert.equal(a.total, 1);
   assert.equal(b.total, 1);
-  assert.equal(calls, 1);
-  // キャッシュ内 → 呼ばない
+  clock += 60_000;
   assert.equal((await cached(40)).total, 1);
   assert.equal(calls, 1);
-  // 期限切れ → 呼ぶ
-  clock += 8_001;
+  stamp = "b";
+  assert.equal((await cached(40)).total, 1, "前回の内容がすぐ返る");
+  await new Promise((r) => setImmediate(r));
   assert.equal((await cached(40)).total, 2);
   assert.equal(calls, 2);
-  // 上限が違えば別のキー
-  assert.equal((await cached(10)).total, 3);
-  assert.equal(calls, 3);
+  cached.invalidate();
+  assert.equal((await cached(40)).total, 3, "書き込みの後は古い控えを出さない");
+  assert.equal((await cached(10)).total, 4);
+});
+
+test("結果の控えはファイルに残り、作り直した後も前回の内容がすぐ返る", async () => {
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), "windowb-cache-"));
+  const first = cachedWindowBRunner(async () => ({ ...EMPTY, total: 7 }), {
+    stamp: async () => "a",
+    cacheDir,
+  });
+  await first(40);
+  for (
+    let i = 0;
+    i < 100 && !fs.existsSync(path.join(cacheDir, "windowb_instructions_40.json"));
+    i++
+  )
+    await new Promise((r) => setTimeout(r, 10));
+  const second = cachedWindowBRunner(() => new Promise(() => {}), {
+    stamp: async () => "b",
+    cacheDir,
+  });
+  assert.equal((await second(40)).total, 7);
 });

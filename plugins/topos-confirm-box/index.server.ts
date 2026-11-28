@@ -133,6 +133,9 @@ import {
   resolveBadgeCounter,
 } from "./server/presentable-count.js";
 import { cachedWindowBRunner, resolveWindowBRunner } from "./server/windowb-instructions.js";
+import { fileStamp, stampedCache } from "./server/stamped-cache.js";
+import { collectSources } from "./server/stamp-sources.js";
+import { compactInstructionJobs } from "./shared/windowb-compact.js";
 import { isRetiredWalltalk } from "./server/walltalk-retired.js";
 import {
   childThreadsArchiveRpc,
@@ -363,7 +366,7 @@ export default function contribute(server: PluginServerContext) {
       choiceId: input.choiceId,
       answer: input.answer,
       shownAt: input.shownAt,
-    }),
+    }).finally(() => invalidateCollect()),
   );
 
   // 「保留」= 記録せず手放して次の1問へ(2026-11-01 壁打ち4)
@@ -372,7 +375,7 @@ export default function contribute(server: PluginServerContext) {
       agentId: input.agentId,
       cardId: input.cardId,
       shownAt: input.shownAt,
-    }),
+    }).finally(() => invalidateCollect()),
   );
 
   server.handle(cardDirectStateRpc, async (_input, ctx) => {
@@ -395,9 +398,7 @@ export default function contribute(server: PluginServerContext) {
     };
   });
 
-  async function collect(ctx: {
-    paseo: { agents: { list(): Promise<{ entries: { agent: PermitAgentLike }[] }> } };
-  }) {
+  async function collect(listed: { entries: { agent: PermitAgentLike }[] } | Error) {
     const dir = resolveConfirmBoxDir();
     const read = readConfirmBox(dir);
     const { dir: readDir } = read;
@@ -438,7 +439,8 @@ export default function contribute(server: PluginServerContext) {
     let permitOk = true;
     let permitDetail = "";
     try {
-      const result = await ctx.paseo.agents.list();
+      if (listed instanceof Error) throw listed;
+      const result = listed;
       permitItems = permitsToItems(result.entries.map((entry) => entry.agent));
       permitDetail = `エージェント ${result.entries.length} 件から実行時に取得`;
       // 総司令塔が決める承認待ちは箱に出さない(2026-11-21 ユーザー「ださないで総司令塔で判断して許可してよ」)。
@@ -502,14 +504,55 @@ export default function contribute(server: PluginServerContext) {
   }
 
   type CollectResult = Awaited<ReturnType<typeof collect>>;
+  // バッジの数字(窓口Aがいま出せる件数)は判断窓口の Python に聞く。読む元が変わらない限り起動しない
+  const badgeCounter = cachedPresentableCounter(resolveBadgeCounter());
+  // 指示の一覧。再起動後も前回の内容を先に出せるよう、結果は確認箱の状態フォルダの横に控える
+  const windowBRunner = cachedWindowBRunner(resolveWindowBRunner(), {
+    cacheDir: path.join(resolveConfirmBoxDir(), "paseo_cache"),
+  });
   /**
-   * `collect` の使い回し(5秒)。一覧・件数・ack が別々に呼ぶので、同じ組み立てを何度も走らせていた
-   * (実測: 一覧+件数+ack で4回)。ack など書き込みの後は必ず捨てる。
+   * `collect` の使い回し。一覧・件数・ack が別々に呼ぶ。時間ではなく、読むファイルと承認待ちの中身が
+   * 変わったときに組み直す(期限切れなど時刻だけで変わる印は `COLLECT_MAX_AGE_MS` で追いつく)。
+   * ack など書き込みの後は必ず捨てる。
    */
-  const COLLECT_TTL_MS = 5_000;
-  let collectCache: { dir: string; at: number; value: CollectResult } | null = null;
+  const COLLECT_MAX_AGE_MS = 60_000;
+  /** 承認待ちの一覧。指紋を作るときに引いた物を、そのまま組み立てに渡す。 */
+  let listedAgents: { entries: { agent: PermitAgentLike }[] } | Error = { entries: [] };
+  const collectStore = stampedCache<CollectResult>({
+    stamp: async () => {
+      const permits =
+        listedAgents instanceof Error
+          ? `error:${listedAgents.message}`
+          : `${listedAgents.entries.length}:` +
+            JSON.stringify(
+              listedAgents.entries
+                .map((e) => e.agent)
+                .filter((a) => Array.isArray(a.pendingPermissions) && a.pendingPermissions.length)
+                .map((a) => [a.id, a.title, a.cwd, a.pendingPermissions]),
+            );
+      return `${resolveConfirmBoxDir()}|${await fileStamp(collectSources(vaultSourceEnabled()))}|${permits}`;
+    },
+    run: async () => {
+      const out = await collect(listedAgents);
+      // 画像の本体は控えにも載せない(メモリに base64 を抱えない)。画面へ出すのも枚数・種類だけ。
+      return {
+        ...out,
+        items: out.items.map((it) =>
+          it.images
+            ? Object.assign({}, it, {
+                images: it.images.map((im) => Object.assign({}, im, { data: "" })),
+              })
+            : it,
+        ),
+      };
+    },
+    maxAgeMs: COLLECT_MAX_AGE_MS,
+    serveStale: false,
+  });
   const invalidateCollect = (): void => {
-    collectCache = null;
+    collectStore.invalidate();
+    badgeCounter?.invalidate();
+    windowBRunner.invalidate();
     // 承認待ちの振り分けの短時間控えも捨てる(総司令塔が決めた直後に箱へ出し直さない)
     permitRouteCacheValue = null;
   };
@@ -556,26 +599,15 @@ export default function contribute(server: PluginServerContext) {
     return got.hide;
   }
 
-  async function collectCached(ctx: Parameters<typeof collect>[0]): Promise<CollectResult> {
-    const dir = resolveConfirmBoxDir();
-    const now = Date.now();
-    if (collectCache && collectCache.dir === dir && now - collectCache.at < COLLECT_TTL_MS) {
-      return collectCache.value;
+  async function collectCached(ctx: {
+    paseo: { agents: { list(): Promise<{ entries: { agent: PermitAgentLike }[] }> } };
+  }): Promise<CollectResult> {
+    try {
+      listedAgents = await ctx.paseo.agents.list();
+    } catch (error) {
+      listedAgents = error as Error;
     }
-    const out = await collect(ctx);
-    // 画像の本体は控えにも載せない(メモリに base64 を抱えない)。画面へ出すのも枚数・種類だけ。
-    const value: CollectResult = {
-      ...out,
-      items: out.items.map((it) =>
-        it.images
-          ? Object.assign({}, it, {
-              images: it.images.map((im) => Object.assign({}, im, { data: "" })),
-            })
-          : it,
-      ),
-    };
-    collectCache = { dir, at: now, value };
-    return value;
+    return collectStore.get(resolveConfirmBoxDir());
   }
 
   server.handle(confirmBoxListRpc, async (_input, ctx) => {
@@ -917,14 +949,11 @@ export default function contribute(server: PluginServerContext) {
     }
   });
 
-  // バッジの数字(窓口Aがいま出せる件数)は判断窓口の Python に聞く。10秒キャッシュ(3か所が30秒毎に引く)
-  const badgeCounter = cachedPresentableCounter(resolveBadgeCounter());
-
   // 窓口Bの右側の「指示の一覧」。組み立ても Python 1か所に任せ、ここは呼んで返すだけ(読み取り専用)。
   // スクリプトの有無は呼ぶたびに見る(デーモンを止めずにチェックアウトを移しても読み直せる)。
-  const windowBRunner = cachedWindowBRunner(resolveWindowBRunner());
-
-  server.handle(windowBInstructionsRpc, async (input) => windowBRunner(input.limit));
+  server.handle(windowBInstructionsRpc, async (input) =>
+    compactInstructionJobs(await windowBRunner(input.limit)),
+  );
 
   // 2026-11-22 束ねJ-1: 開く前に「引退した壁打ちか」を返す。**Paseo へ状態を引かない**
   // (`fetch_agent_request` 自体がアーカイブを解くため)。記録はファイル直読み。
@@ -1104,6 +1133,8 @@ export default function contribute(server: PluginServerContext) {
           source: input.source,
           ...closeKindField(reject, commentedDone),
         });
+        // 台帳を書く間に作られた控えも捨てる
+        invalidateCollect();
       } catch (ledgerError) {
         // ノート(正本)は更新済み。台帳だけ失敗しても再回答は「上書きしません」で詰むので、成功として警告を添える。
         if (!noteNote) throw ledgerError;

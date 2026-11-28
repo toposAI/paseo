@@ -26,6 +26,7 @@ import {
   type WindowBInstruction,
   type WindowBInstructionsOutput,
 } from "../shared/contract.js";
+import { expandInstructionJobs } from "../shared/windowb-compact.js";
 import {
   doneButtonText,
   emptyText,
@@ -150,7 +151,7 @@ function useInstructions(): {
     };
     const tick = () =>
       list({ limit: 100 })
-        .then((data) => apply({ ok: true, data }))
+        .then((data) => apply({ ok: true, data: expandInstructionJobs(data) }))
         .catch((e: unknown) =>
           apply({ ok: false, error: e instanceof Error ? e.message : String(e) }),
         );

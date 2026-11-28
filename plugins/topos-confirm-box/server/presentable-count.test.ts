@@ -108,25 +108,46 @@ test("computePresentable: 判断ノートを読まない設定のときだけ nu
   );
 });
 
-test("短時間はキャッシュ(3か所が30秒毎に引く)・時間が経てば取り直す", async () => {
+test("読む元が同じ間は起動しない。変化・寿命で裏取り直し、書き込み後は新しい値を待つ", async () => {
   let calls = 0;
   let t = 1_000;
+  let stamp = "a";
   const counter = cachedPresentableCounter(
     async () => {
       calls += 1;
       return calls;
     },
-    10_000,
-    () => t,
-  ) as NonNullable<ReturnType<typeof cachedPresentableCounter>>;
+    { stamp: async () => stamp, maxAgeMs: 120_000, now: () => t },
+  ) as NonNullable<ReturnType<typeof cachedPresentableCounter<number>>>;
   const [a, b] = await Promise.all([counter(), counter()]);
   assert.equal(a, 1);
   assert.equal(b, 1, "同時に引いても python は1回(飛行中を共有)");
-  assert.equal(calls, 1);
-  t += 5_000;
+  t += 60_000;
   assert.equal(await counter(), 1);
-  assert.equal(calls, 1, "10秒以内はキャッシュ");
-  t += 11_000;
+  assert.equal(calls, 1, "中身が同じなら起動しない");
+  stamp = "b";
+  assert.equal(await counter(), 1, "件数の計算を待たない");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(await counter(), 2);
+  counter.invalidate();
+  assert.equal(await counter(), 3);
+});
+
+test("書き込み前に走り出した計算の結果は控えに入らない", async () => {
+  const waits: ((v: number) => void)[] = [];
+  const counter = cachedPresentableCounter(() => new Promise<number>((r) => waits.push(r)), {
+    stamp: async () => "a",
+  }) as NonNullable<ReturnType<typeof cachedPresentableCounter<number>>>;
+  const before = counter();
+  await new Promise((r) => setImmediate(r));
+  counter.invalidate();
+  const after = counter();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(waits.length, 2);
+  waits[1](2);
+  assert.equal(await after, 2);
+  waits[0](1);
+  assert.equal(await before, 1);
   assert.equal(await counter(), 2);
 });
 
@@ -137,6 +158,29 @@ function badgeRunnerFor(body: string) {
     TOPOS_CONFIRM_BOX_JUDGMENT_PYTHON: path.join(dir, "python3"),
   }) as NonNullable<ReturnType<typeof resolveBadgeCounter>>;
 }
+
+test("数えられない結果が続いても2回目は待たず、間隔を空けて裏で取り直し、数えられたら置き換わる", async () => {
+  let calls = 0;
+  let t = 1_000;
+  let answer: number | null = null;
+  const counter = cachedPresentableCounter(
+    async () => {
+      calls += 1;
+      return answer;
+    },
+    { stamp: async () => "a", maxAgeMs: 120_000, now: () => t },
+  );
+  assert.ok(counter);
+  assert.equal(await counter(), null);
+  assert.equal(await counter(), null);
+  assert.equal(calls, 1);
+  t += 10_001;
+  answer = 3;
+  assert.equal(await counter(), null, "取り直しは裏");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(await counter(), 3);
+  assert.equal(calls, 2);
+});
 
 test("resolveBadgeCounter: presentable と total を両方そのまま返す(1/10)", async () => {
   assert.deepEqual(await badgeRunnerFor('{"presentable": 1, "total": 10}')(), {
