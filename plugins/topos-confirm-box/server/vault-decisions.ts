@@ -21,6 +21,7 @@ import { coordinatorStateDir, readDomainCoordinators } from "./coordinator-threa
 import { resolveCardDestination, EMPTY_ROUTING } from "./card-destination.js";
 import type { RegistryEntry, RoutingContext } from "./card-destination.js";
 import { CHILD_THREADS_FILE } from "./child-threads.js";
+import { readRegistryRows, registryArchiveKey } from "./registry-archive.js";
 import { resolveConfirmBoxDir } from "./box.js";
 import { BACKGROUND_MAX, SUMMARY_MAX, SUBJECT_MAX, normalizePriority } from "./normalize.js";
 
@@ -146,12 +147,8 @@ export function parseThreads(text: string): string[] {
 /** 登録簿 `child_threads.json` を宛先決めの材料にする。読めなければ空(=未登録扱いで領域推定へ落ちる)。 */
 export function readRegistryEntries(dir: string): RegistryEntry[] {
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(dir, CHILD_THREADS_FILE), "utf8")) as {
-      threads?: unknown;
-    };
-    if (!Array.isArray(raw.threads)) return [];
     const str = (v: unknown): string => (typeof v === "string" ? v : "");
-    return raw.threads.flatMap((o: Record<string, unknown>) => {
+    return readRegistryRows(dir, CHILD_THREADS_FILE).flatMap((o: Record<string, unknown>) => {
       const agentId = str(o?.agent_id);
       if (!agentId) return [];
       return [
@@ -180,7 +177,7 @@ export function readRoutingContext(env: NodeJS.ProcessEnv = process.env): Routin
   let mark = `${dir}:-`;
   try {
     const st = fs.statSync(path.join(dir, CHILD_THREADS_FILE));
-    mark = `${dir}:${st.size}:${st.mtimeMs}:${st.ino}`;
+    mark = `${dir}:${st.size}:${st.mtimeMs}:${st.ino}:${registryArchiveKey(dir)}`;
   } catch {
     // 無い
   }

@@ -61,7 +61,7 @@ export class ConfirmBoxService {
       const sender = this.options.getPushSender();
       if (sender) {
         const decision = decidePush({
-          items: store.allItems(),
+          items: store.visibleItems(),
           now,
           pushTimes: this.pushTimes,
           config: this.options.policy ?? DEFAULT_PUSH_POLICY,
@@ -77,7 +77,7 @@ export class ConfirmBoxService {
         }
       }
       const unpushedUrgent = store
-        .allItems()
+        .visibleItems()
         .filter((i) => i.urgency === "urgent" && i.state === "new" && i.pushedAt === null).length;
       store.writeHeartbeat({
         ts: this.now(),
