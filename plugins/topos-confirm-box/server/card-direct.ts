@@ -21,6 +21,14 @@ import {
   CARD_DIRECT_VERSION,
   type CardDirectOption,
 } from "../shared/card-direct.js";
+import {
+  isWindowAgentGone,
+  noteWindowAgentError,
+  noteWindowAgentOk,
+  resolveWindowAgent,
+} from "./window-agent.js";
+
+export { resolveWindowAgent };
 
 const DEFAULT_PYTHON = "/Library/Developer/CommandLineTools/usr/bin/python3";
 const DEFAULT_CLI_DIR = path.join(os.homedir(), "repos", "ToposAI-Mini-Project");
@@ -629,27 +637,6 @@ export async function holdCard(
 
 // ---------------------------------------------------------------- 自動出題(モデルを呼ばない)
 
-/**
- * 窓口Aのスレ id。`windows/A.id`(判断窓口が使っている正本)を読み、検証では環境変数で差し替える。
- * どちらも無ければ空(=自動出題しない)。
- */
-export function resolveWindowAgent(
-  env: NodeJS.ProcessEnv = process.env,
-  stateDir: string = judgmentStateDir(env),
-): string {
-  const override = env.TOPOS_CARD_DIRECT_AGENT_A?.trim();
-  if (override) return override;
-  try {
-    const lines = fs
-      .readFileSync(path.join(stateDir, "windows", "A.id"), "utf8")
-      .split("\n")
-      .map((l) => l.replace(/#.*/, "").trim());
-    return lines.find((l) => /^[0-9a-f][0-9a-f-]{7,}$/i.test(l)) ?? "";
-  } catch {
-    return "";
-  }
-}
-
 export interface AutoAskResult {
   shown: boolean;
   cardId: string;
@@ -680,6 +667,8 @@ export async function autoAskOnce(deps: ShowDeps, agentId = ""): Promise<AutoAsk
   const env = deps.env ?? process.env;
   const target = agentId || resolveWindowAgent(env, deps.stateDir);
   if (!target) return noShow("no_agent");
+  // 相手がいないと分かった自動の宛先は、A.id が書き換わるまで問いかけない
+  if (!agentId && isWindowAgentGone(deps.stateDir, target)) return noShow("agent_gone");
   if (!deps.cli) return noShow("judgment_cli_missing");
   // 門1: 出題停止の印(本物の PAUSED.json は外さない)
   if (isPaused(env)) return noShow("paused");
@@ -691,7 +680,14 @@ export async function autoAskOnce(deps: ShowDeps, agentId = ""): Promise<AutoAsk
   } catch (error) {
     return noShow(`next_failed: ${(error as Error).message}`.slice(0, 300));
   }
-  return showFromNext(deps, target, openRow, out);
+  try {
+    const result = await showFromNext(deps, target, openRow, out);
+    if (result.shown) noteWindowAgentOk(deps.stateDir);
+    return result;
+  } catch (error) {
+    noteWindowAgentError(deps.stateDir, target, error);
+    throw error;
+  }
 }
 
 /** その行が画面(タイムライン)に載っているか・載っていれば時系列の最後か。 */
@@ -730,7 +726,8 @@ async function rowPlacement(
         last = i;
     });
     return { onScreen: last >= 0, isLatest: last === entries.length - 1 };
-  } catch {
+  } catch (error) {
+    noteWindowAgentError(deps.stateDir, agentId, error);
     return { onScreen: true, isLatest: true };
   }
 }
