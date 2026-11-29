@@ -21,6 +21,7 @@ import {
 import type { ChildThread, ChildThreadStatus } from "../shared/child-threads.js";
 import type { ConfirmBoxItem } from "../shared/contract.js";
 import { parseJsonl } from "./normalize.js";
+import { readRegistryRows } from "./registry-archive.js";
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
 /**
@@ -213,10 +214,7 @@ export function readChildThreads(
  */
 export function readArchivedChildThreadIds(dir: string): Set<string> {
   try {
-    const raw: unknown = JSON.parse(fs.readFileSync(path.join(dir, CHILD_THREADS_FILE), "utf8"));
-    const list =
-      raw && typeof raw === "object" ? (raw as { threads?: unknown }).threads : undefined;
-    if (!Array.isArray(list)) return new Set();
+    const list = readRegistryRows(dir, CHILD_THREADS_FILE);
     const ids = new Set<string>();
     for (const r of list) {
       if (!r || typeof r !== "object") continue;

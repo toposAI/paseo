@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { applyHideEvent } from "./hidden.js";
+
 /**
  * 確認箱(confirm box)のイベントストア。Python側 antigravity/utils/notify_box.py と
  * ディスク上のデータ契約を共有する(ToposAI-Mini-Project)。
@@ -269,6 +271,8 @@ export class ConfirmBoxStore {
   private readonly chats = new Map<string, ConfirmBoxChatEntry[]>();
   /** 箱のチャット欄への返事(`t:"reply"` を畳んだもの)。項目ID → 古い順。 */
   private readonly replies = new Map<string, ConfirmBoxReplyEntry[]>();
+  /** 隠された項目 id(`hidden.ts`)。一覧と件数から外すだけで、項目は保持する。 */
+  private readonly hidden = new Set<string>();
 
   constructor(
     readonly dir: string,
@@ -354,6 +358,9 @@ export class ConfirmBoxStore {
         return this.applyChat(e);
       case "reply":
         return this.applyReply(e);
+      case "hide":
+      case "unhide":
+        return applyHideEvent(this.hidden, e);
       default:
         return false;
     }
@@ -641,7 +648,7 @@ export class ConfirmBoxStore {
   /** 一覧。**priority → subrank → group → ts降順** で返す(2026-10-21〜。以前は投函の新しい順)。
    * 正本は Python側 `notify_box.sort_items()` で、`compareConfirmBoxItems()` がその写し。 */
   list(view: "active" | "all", limit: number): ConfirmBoxItem[] {
-    const sorted = this.order.map((id) => this.items.get(id)!).sort(compareConfirmBoxItems);
+    const sorted = this.visibleItems().sort(compareConfirmBoxItems);
     const out: ConfirmBoxItem[] = [];
     for (const item of sorted) {
       if (out.length >= limit) break;
@@ -653,12 +660,18 @@ export class ConfirmBoxStore {
   summary(): ConfirmBoxSummary {
     let unread = 0;
     let urgentUnread = 0;
-    for (const item of this.items.values()) {
+    const visible = this.visibleItems();
+    for (const item of visible) {
       if (item.state !== "new") continue;
       unread += 1;
       if (item.urgency === "urgent") urgentUnread += 1;
     }
-    return { unread, urgentUnread, total: this.items.size };
+    return { unread, urgentUnread, total: visible.length };
+  }
+
+  /** 隠されていない項目(投函順)。 */
+  visibleItems(): ConfirmBoxItem[] {
+    return this.order.filter((id) => !this.hidden.has(id)).map((id) => this.items.get(id)!);
   }
 
   allItems(): ConfirmBoxItem[] {

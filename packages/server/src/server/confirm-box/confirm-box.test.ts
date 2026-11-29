@@ -100,6 +100,19 @@ describe("ConfirmBoxStore", () => {
     expect(store.summary().total).toBe(1);
   });
 
+  test("hide は item より先に来ても効き、limit は隠した項目を数えない", () => {
+    appendFileSync(
+      eventsFile(dir),
+      `${JSON.stringify({ t: "hide", id: "b" })}\n` +
+        pyItem("a", "normal", NOW - 1000) +
+        pyItem("b", "normal", NOW),
+    );
+    const store = new ConfirmBoxStore(dir, () => NOW);
+    store.refresh();
+    expect(store.list("active", 1).map((i) => i.id)).toEqual(["a"]);
+    expect(store.summary()).toEqual({ unread: 1, urgentUnread: 0, total: 1 });
+  });
+
   test("ack(read/approve)とackallが畳み込まれる", () => {
     appendFileSync(
       eventsFile(dir),
@@ -617,6 +630,35 @@ describe("confirm-box routes", () => {
     const plain = await fetch(`${base}/items`, { headers: { "Accept-Encoding": "identity" } });
     expect(plain.headers.get("content-encoding")).toBeNull();
     expect(await zipped.json()).toEqual(await plain.json());
+  });
+
+  test("隠した項目は items と summary の件数から外れ、戻すと再び出る", async () => {
+    const read = async () => {
+      const list = (await (await fetch(`${base}/items?view=all`)).json()) as {
+        items: Array<{ id: string }>;
+        summary: unknown;
+      };
+      const summary: unknown = await (await fetch(`${base}/summary`)).json();
+      return { ids: list.items.map((i) => i.id).sort(), listSummary: list.summary, summary };
+    };
+    const mark = (t: "hide" | "unhide", id: string) =>
+      appendFileSync(eventsFile(dir), `${JSON.stringify({ t, id, ts: NOW })}\n`);
+
+    mark("hide", "a");
+    const afterHide = { unread: 1, urgentUnread: 0, total: 1 };
+    expect(await read()).toEqual({ ids: ["d"], listSummary: afterHide, summary: afterHide });
+
+    mark("unhide", "a");
+    const afterUnhide = { unread: 2, urgentUnread: 1, total: 2 };
+    expect(await read()).toEqual({
+      ids: ["a", "d"],
+      listSummary: afterUnhide,
+      summary: afterUnhide,
+    });
+
+    // 追記順で後勝ち
+    mark("hide", "a");
+    expect((await read()).ids).toEqual(["d"]);
   });
 
   test("ページ・summary・items・ack・ack-all・外部受信・health", async () => {
