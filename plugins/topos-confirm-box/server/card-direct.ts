@@ -685,7 +685,7 @@ export async function autoAskOnce(deps: ShowDeps, agentId = ""): Promise<AutoAsk
     if (result.shown) noteWindowAgentOk(deps.stateDir);
     return result;
   } catch (error) {
-    noteWindowAgentError(deps.stateDir, target, error);
+    if (!agentId) noteWindowAgentError(deps.stateDir, target, error);
     throw error;
   }
 }
@@ -725,6 +725,7 @@ async function rowPlacement(
       if (it.type === "plugin" && it.kind === CARD_DIRECT_KIND && it.data?.cardId === cardId)
         last = i;
     });
+    noteWindowAgentOk(deps.stateDir);
     return { onScreen: last >= 0, isLatest: last === entries.length - 1 };
   } catch (error) {
     noteWindowAgentError(deps.stateDir, agentId, error);
