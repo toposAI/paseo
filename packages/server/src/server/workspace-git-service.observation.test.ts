@@ -1532,12 +1532,12 @@ describe("WorkspaceGitService checkout observation", () => {
       expect(service.peekSnapshot(REPO_CWD)).not.toBeNull();
       expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
     });
-    await vi.advanceTimersByTimeAsync(7_000);
+    await vi.advanceTimersByTimeAsync(62_000);
     await vi.waitFor(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
     });
 
-    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(180_000);
     expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
     expect(service.getMetrics().workspaceRefreshQueuedCount).toBe(0);
     expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
@@ -1547,7 +1547,7 @@ describe("WorkspaceGitService checkout observation", () => {
     await vi.waitFor(() => {
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     await vi.waitFor(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(3);
     });
@@ -1556,7 +1556,7 @@ describe("WorkspaceGitService checkout observation", () => {
     service.dispose();
   });
 
-  test("degraded polling backs off while the snapshot is unchanged and resets on a change", async () => {
+  test("degraded polling holds a fixed one-minute interval", async () => {
     // A repository large enough to defeat the recursive watcher makes every degraded refresh
     // expensive, so a fixed cadence keeps the daemon shelling out Git on an untouched workspace.
     const watcher = createWatcherHarness({ failDirectories: new Set([REPO_CWD]) });
@@ -1570,34 +1570,27 @@ describe("WorkspaceGitService checkout observation", () => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
     });
 
-    // Quiet ticks at 5s, 10s, 20s, 40s, then the 60s ceiling.
-    for (const [elapsedMs, expectedCalls] of [
-      [5_000, 2],
-      [10_000, 3],
-      [20_000, 4],
-      [40_000, 5],
-      [60_000, 6],
-      [60_000, 7],
-    ] as const) {
-      await vi.advanceTimersByTimeAsync(elapsedMs);
-      expect(getCheckoutStatus).toHaveBeenCalledTimes(expectedCalls);
+    // Every tick stays one minute apart, whether or not the snapshot changed.
+    for (const tick of [1, 2, 3]) {
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(getCheckoutStatus).toHaveBeenCalledTimes(tick);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(getCheckoutStatus).toHaveBeenCalledTimes(tick + 1);
     }
 
-    // A fixed 5s cadence would have run 39 polls over the same 195s.
-    expect(getCheckoutStatus.mock.calls.length).toBeLessThan(10);
-
-    // A real change snaps the loop back to the base interval.
     isDirty = true;
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(getCheckoutStatus).toHaveBeenCalledTimes(8);
+    expect(getCheckoutStatus).toHaveBeenCalledTimes(5);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(getCheckoutStatus).toHaveBeenCalledTimes(9);
+    expect(getCheckoutStatus).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(getCheckoutStatus).toHaveBeenCalledTimes(6);
 
     subscription.unsubscribe();
     service.dispose();
   });
 
-  test("degraded repository-metadata polling backs off and resets on a change", async () => {
+  test("degraded repository-metadata polling holds a fixed one-minute interval", async () => {
     // Only the Git-directory watcher fails, so the metadata fallback is the one poll loop running.
     const watcher = createWatcherHarness({ failDirectories: new Set([GIT_DIR]) });
     let isDirty = false;
@@ -1614,24 +1607,21 @@ describe("WorkspaceGitService checkout observation", () => {
       return getCheckoutStatus.mock.calls.length - callsBeforePolling;
     }
 
-    // Quiet ticks at 5s, 10s, 20s, 40s, then the 60s ceiling.
-    for (const [elapsedMs, expectedPolls] of [
-      [5_000, 1],
-      [10_000, 2],
-      [20_000, 3],
-      [40_000, 4],
-      [60_000, 5],
-      [60_000, 6],
-    ] as const) {
-      await vi.advanceTimersByTimeAsync(elapsedMs);
-      expect(pollCount()).toBe(expectedPolls);
+    // Every tick stays one minute apart, whether or not the snapshot changed.
+    for (const tick of [1, 2, 3]) {
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(pollCount()).toBe(tick - 1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(pollCount()).toBe(tick);
     }
 
     isDirty = true;
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(pollCount()).toBe(7);
+    expect(pollCount()).toBe(4);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(pollCount()).toBe(8);
+    expect(pollCount()).toBe(4);
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(pollCount()).toBe(5);
 
     subscription.unsubscribe();
     service.dispose();
@@ -1689,7 +1679,7 @@ describe("WorkspaceGitService checkout observation", () => {
     expect(watcher.records.filter((record) => record.directory === GIT_DIR)).toHaveLength(0);
 
     isGit = true;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     await vi.waitFor(() => {
       expect(service.peekSnapshot(REPO_CWD)?.git.isGit).toBe(true);
       expect(service.getMetrics()).toMatchObject({
@@ -1703,7 +1693,7 @@ describe("WorkspaceGitService checkout observation", () => {
     expect(watcher.records.filter((record) => record.directory === REPO_CWD)).toHaveLength(1);
 
     const factsCallCount = getCheckoutSnapshotFacts.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(factsCallCount);
 
     summarySubscription.unsubscribe();
@@ -1807,7 +1797,7 @@ describe("WorkspaceGitService checkout observation", () => {
     );
 
     const statusCallsBeforePoll = getCheckoutStatus.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     await vi.waitFor(() => {
       expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(statusCallsBeforePoll);
     });
@@ -2035,7 +2025,7 @@ describe("WorkspaceGitService checkout observation", () => {
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
     const statusCallsAfterRecovery = getCheckoutStatus.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     await vi.waitFor(() => {
       expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(statusCallsAfterRecovery);
     });
@@ -2707,12 +2697,12 @@ describe("WorkspaceGitService checkout observation", () => {
     await vi.waitFor(() => {
       expect(logger.warn).toHaveBeenCalledWith(
         expect.objectContaining({ reason: "watcher_update_failed" }),
-        "Working tree watcher unavailable; using bounded polling fallback",
+        "Working tree watcher unavailable; using fixed-interval polling fallback",
       );
     });
     expect(service.getMetrics().watcherErrorCallbackCount).toBe(0);
     const statusCallsBeforePoll = getCheckoutStatus.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     await vi.waitFor(() => {
       expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(statusCallsBeforePoll);
     });
