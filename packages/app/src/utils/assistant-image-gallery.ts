@@ -9,8 +9,51 @@ export type AssistantBlockItem =
   | { kind: "markdown"; key: string; block: string; isLast: boolean }
   | { kind: "images"; key: string; images: AssistantImageEntry[]; isLast: boolean };
 
+const LABEL_MAX_LENGTH = 24;
+const NOT_A_LABEL = /^(?:[#>|`]|[-+*]\s|\d+[.)]\s)|!\[|\]\(|[。.!?！？]$/;
+// A label standing in its own block is absorbed only when it clearly names the next image.
+const STANDALONE_LABEL = /(?:版|[:：])(?:\*\*)?$/;
+
+function toCaption(line: string): string | null {
+  const trimmed = line.trim();
+  if (NOT_A_LABEL.test(trimmed)) return null;
+  const text = trimmed
+    .replace(/^\*\*(.*?)\*\*/, "$1")
+    .replace(/[:：]$/, "")
+    .trim();
+  return text && text.length <= LABEL_MAX_LENGTH ? text : null;
+}
+
+/** Image-only blocks, plus blocks where short labels ("Mac版") each sit right above an image. */
+function parseGalleryBlock(block: string): AssistantImageEntry[] | null {
+  const imageOnly = parseAssistantImageOnlyBlock(block);
+  if (imageOnly) return imageOnly;
+  const entries: AssistantImageEntry[] = [];
+  let caption: string | null = null;
+  for (const line of block.split("\n")) {
+    if (!line.trim()) continue;
+    const images = parseAssistantImageOnlyBlock(line);
+    if (images) {
+      const [first, ...rest] = images;
+      entries.push(caption ? { ...first!, caption } : first!, ...rest);
+      caption = null;
+      continue;
+    }
+    if (caption) return null;
+    caption = toCaption(line);
+    if (!caption) return null;
+  }
+  return caption || entries.length === 0 ? null : entries;
+}
+
+function standaloneCaption(item: AssistantBlockItem | undefined): string | null {
+  if (item?.kind !== "markdown") return null;
+  const block = item.block.trim();
+  return !block.includes("\n") && STANDALONE_LABEL.test(block) ? toCaption(block) : null;
+}
+
 /**
- * Consecutive image-only blocks become one gallery so they can sit side by side.
+ * Consecutive image-only blocks become one gallery so they share one swipeable slot.
  * Any other block (text, code, ...) stays a markdown block and ends the run.
  */
 export function groupAssistantImageBlocks(blocks: string[]): AssistantBlockItem[] {
@@ -19,7 +62,12 @@ export function groupAssistantImageBlocks(blocks: string[]): AssistantBlockItem[
     // While streaming, the last block may end in a half-written image token. Dropping it
     // keeps a gallery a gallery instead of flipping to markdown and back (a remount each time).
     const settled = index === blocks.length - 1 ? block.replace(PARTIAL_IMAGE_TAIL, "") : block;
-    const entries = parseAssistantImageOnlyBlock(settled);
+    let entries = parseGalleryBlock(settled);
+    const caption = entries && !entries[0]!.caption ? standaloneCaption(items.at(-1)) : null;
+    if (entries && caption) {
+      items.pop();
+      entries = [{ ...entries[0]!, caption }, ...entries.slice(1)];
+    }
     const previous = items[items.length - 1];
     if (entries && previous?.kind === "images") {
       previous.images.push(...entries);
@@ -36,87 +84,33 @@ export function groupAssistantImageBlocks(blocks: string[]): AssistantBlockItem[
   return items;
 }
 
-export interface GalleryRowLayout {
-  /** Image indexes in this row, in order. */
-  indexes: number[];
-  /** Common height of every image in the row. */
+export interface GallerySlotLayout {
+  /** The one slot every image of the gallery is shown in. */
   height: number;
-  /** Pixel width of each image (height * aspect ratio). */
-  widths: number[];
+  /** Each image fitted whole inside the slot. */
+  sizes: { width: number; height: number }[];
 }
 
-export interface GalleryLayoutInput {
+export interface GallerySlotInput {
   aspectRatios: number[];
   availableWidth: number;
   /** Tallest an image may be, so one image never needs vertical scrolling to see whole. */
   maxHeight: number;
-  gap: number;
-  /** Compact (phone): at most 2 images share a row; 3+ become one horizontal-scroll row. */
-  compact: boolean;
-  /** Wide screens start a new row rather than shrink images below this height. */
-  minRowHeight: number;
 }
 
-export interface GalleryLayout {
-  rows: GalleryRowLayout[];
-  scrollable: boolean;
+export function layoutAssistantImageSlot(input: GallerySlotInput): GallerySlotLayout {
+  const { aspectRatios, availableWidth, maxHeight } = input;
+  if (availableWidth <= 0) return { height: 0, sizes: [] };
+  const sizes = aspectRatios.map((raw) => {
+    const ratio = raw > 0 && Number.isFinite(raw) ? raw : 1;
+    const height = Math.min(maxHeight, availableWidth / ratio);
+    return { width: height * ratio, height };
+  });
+  return { height: Math.max(0, ...sizes.map((size) => size.height)), sizes };
 }
 
-function justifiedHeight(ratios: number[], availableWidth: number, gap: number): number {
-  const totalGap = gap * (ratios.length - 1);
-  const ratioSum = ratios.reduce((sum, ratio) => sum + ratio, 0);
-  return (availableWidth - totalGap) / ratioSum;
-}
-
-function buildRow(indexes: number[], ratios: number[], height: number): GalleryRowLayout {
-  return { indexes, height, widths: indexes.map((index) => height * ratios[index]!) };
-}
-
-export function layoutAssistantImageGallery(input: GalleryLayoutInput): GalleryLayout {
-  const { aspectRatios, availableWidth, maxHeight, gap, compact, minRowHeight } = input;
-  const count = aspectRatios.length;
-  if (count === 0 || availableWidth <= 0) {
-    return { rows: [], scrollable: false };
-  }
-  const ratios = aspectRatios.map((ratio) => (ratio > 0 && Number.isFinite(ratio) ? ratio : 1));
-
-  if (compact && count >= 3) {
-    // One row, swiped sideways. Each image is tall enough to read yet never wider
-    // than ~85% of the screen, so the next one peeks in and shows there is more.
-    const widest = Math.max(...ratios);
-    const height = Math.min(maxHeight, Math.max(minRowHeight, (availableWidth * 0.85) / widest));
-    return {
-      rows: [
-        buildRow(
-          ratios.map((_, index) => index),
-          ratios,
-          height,
-        ),
-      ],
-      scrollable: true,
-    };
-  }
-
-  const perRowLimit = compact ? 2 : count;
-  const rows: GalleryRowLayout[] = [];
-  let current: number[] = [];
-  const flush = () => {
-    if (current.length === 0) return;
-    const rowRatios = current.map((index) => ratios[index]!);
-    const fitted = justifiedHeight(rowRatios, availableWidth, gap);
-    // A short last row keeps the previous row's height so the set reads as one even grid.
-    const previousHeight = rows[rows.length - 1]?.height ?? maxHeight;
-    rows.push(buildRow(current, ratios, Math.min(fitted, maxHeight, previousHeight)));
-    current = [];
-  };
-  for (let index = 0; index < count; index += 1) {
-    if (current.length > 0) {
-      const candidate = [...current, index].map((i) => ratios[i]!);
-      const tooSmall = justifiedHeight(candidate, availableWidth, gap) < minRowHeight;
-      if (tooSmall || current.length >= perRowLimit) flush();
-    }
-    current.push(index);
-  }
-  flush();
-  return { rows, scrollable: false };
+/** Which image a horizontal scroll offset is showing. */
+export function gallerySlideIndex(offset: number, slideWidth: number, count: number): number {
+  if (slideWidth <= 0 || count <= 0) return 0;
+  return Math.min(count - 1, Math.max(0, Math.round(offset / slideWidth)));
 }

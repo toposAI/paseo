@@ -156,6 +156,8 @@ export function extractAssistantImageSources(markdown: string): string[] {
 }
 
 export interface AssistantImageEntry {
+  /** Short label shown above the image in a gallery ("Mac版"). */
+  caption?: string;
   source: string;
   alt?: string;
 }
