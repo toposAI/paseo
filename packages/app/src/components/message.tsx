@@ -817,8 +817,6 @@ interface AssistantMessageProps {
   phase: MarkdownPhase;
 }
 
-// Share of the window height one image may take, so a tall image is seen whole without scrolling.
-
 export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
   container: {
     paddingVertical: theme.spacing[3],

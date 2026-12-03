@@ -114,8 +114,8 @@ export function mergeMessageImageBlocks(rows: StreamItem[]): StreamItem[] {
   if (rows.length < 2 || !rows.every((row) => row.kind === "assistant_message")) return rows;
   const blocks = rows as AssistantMessageItem[];
   const items = groupAssistantImageBlocks(blocks.map((row) => row.text.trimEnd()));
-  if (items.length === blocks.length) return rows;
-  const starts = items.map((item) => Number(item.key.split(":")[1]));
+  const starts = [...new Set(items.map((item) => item.start))];
+  if (starts.length === blocks.length) return rows;
   return starts.map((start, at) => {
     const run = blocks.slice(start, starts[at + 1] ?? blocks.length);
     return run.length === 1 ? run[0]! : mergeGalleryRun(run);

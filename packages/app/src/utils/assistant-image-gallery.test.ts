@@ -89,3 +89,14 @@ describe("review follow-ups", () => {
     expect(groupAssistantImageBlocks(["![a](/a.png) ![b"])[0]?.kind).toBe("images");
   });
 });
+
+describe("a label still waiting for its image", () => {
+  it("keeps the gallery and shows the trailing line under it", () => {
+    const items = groupAssistantImageBlocks(["Mac版\n![](/a.png)\nWin"]);
+    expect(items.map((item) => [item.kind, item.key, item.start])).toEqual([
+      ["images", "images:0", 0],
+      ["markdown", "tail:0", 0],
+    ]);
+    expect(items[1]?.kind === "markdown" && items[1].block).toBe("Win");
+  });
+});

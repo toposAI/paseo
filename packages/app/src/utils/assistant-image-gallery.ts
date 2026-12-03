@@ -6,8 +6,8 @@ import {
 const PARTIAL_IMAGE_TAIL = /!(?:\[[^\]]*)?(?:\]\([^)]*)?$/;
 
 export type AssistantBlockItem =
-  | { kind: "markdown"; key: string; block: string; isLast: boolean }
-  | { kind: "images"; key: string; images: AssistantImageEntry[]; isLast: boolean };
+  | { kind: "markdown"; key: string; start: number; block: string; isLast: boolean }
+  | { kind: "images"; key: string; start: number; images: AssistantImageEntry[]; isLast: boolean };
 
 const LABEL_MAX_LENGTH = 24;
 const NOT_A_LABEL = /^(?:[#>|`]|[-+*]\s|\d+[.)]\s)|!\[|\]\(|[。.!?！？]$/;
@@ -25,11 +25,14 @@ function toCaption(line: string): string | null {
 }
 
 /** Image-only blocks, plus blocks where short labels ("Mac版") each sit right above an image. */
-function parseGalleryBlock(block: string): AssistantImageEntry[] | null {
+function parseGalleryBlock(
+  block: string,
+): { entries: AssistantImageEntry[]; trailing: string | null } | null {
   const imageOnly = parseAssistantImageOnlyBlock(block);
-  if (imageOnly) return imageOnly;
+  if (imageOnly) return { entries: imageOnly, trailing: null };
   const entries: AssistantImageEntry[] = [];
   let caption: string | null = null;
+  let captionLine: string | null = null;
   for (const line of block.split("\n")) {
     if (!line.trim()) continue;
     const images = parseAssistantImageOnlyBlock(line);
@@ -42,8 +45,12 @@ function parseGalleryBlock(block: string): AssistantImageEntry[] | null {
     if (caption) return null;
     caption = toCaption(line);
     if (!caption) return null;
+    captionLine = line;
   }
-  return caption || entries.length === 0 ? null : entries;
+  if (entries.length === 0) return null;
+  // A label with no image yet (still streaming) stays as text under the gallery, so the
+  // gallery above it is not torn down and rebuilt.
+  return { entries, trailing: caption ? captionLine : null };
 }
 
 function standaloneCaption(item: AssistantBlockItem | undefined): string | null {
@@ -62,23 +69,32 @@ export function groupAssistantImageBlocks(blocks: string[]): AssistantBlockItem[
     // While streaming, the last block may end in a half-written image token. Dropping it
     // keeps a gallery a gallery instead of flipping to markdown and back (a remount each time).
     const settled = index === blocks.length - 1 ? block.replace(PARTIAL_IMAGE_TAIL, "") : block;
-    let entries = parseGalleryBlock(settled);
+    const parsed = parseGalleryBlock(settled);
+    let entries = parsed?.entries;
     const caption = entries && !entries[0]!.caption ? standaloneCaption(items.at(-1)) : null;
     let start = index;
     if (entries && caption) {
-      start = Number(items.pop()!.key.split(":")[1]);
+      start = items.pop()!.start;
       entries = [{ ...entries[0]!, caption }, ...entries.slice(1)];
     }
     const previous = items[items.length - 1];
     if (entries && previous?.kind === "images") {
       previous.images.push(...entries);
-      return;
+    } else if (entries) {
+      items.push({
+        kind: "images",
+        key: `images:${start}`,
+        start,
+        images: [...entries],
+        isLast: false,
+      });
+    } else {
+      items.push({ kind: "markdown", key: `block:${index}`, start: index, block, isLast: false });
     }
-    if (entries) {
-      items.push({ kind: "images", key: `images:${start}`, images: [...entries], isLast: false });
-      return;
+    if (parsed?.trailing) {
+      const key = `tail:${index}`;
+      items.push({ kind: "markdown", key, start: index, block: parsed.trailing, isLast: false });
     }
-    items.push({ kind: "markdown", key: `block:${index}`, block, isLast: false });
   });
   const last = items[items.length - 1];
   if (last) last.isLast = true;
