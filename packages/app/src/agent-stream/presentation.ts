@@ -9,7 +9,11 @@ import {
   type ToolCallDetailLevel,
 } from "@/tool-calls/detail-level/projection";
 import { mergeAdjacentThoughts } from "./thinking-merge";
-import { mergeSeparatedImageGalleries, pullGalleryAcrossBoundary } from "./image-gallery-merge";
+import {
+  mergeMessageImageBlocks,
+  mergeSeparatedImageGalleries,
+  pullGalleryAcrossBoundary,
+} from "./image-gallery-merge";
 
 interface PresentationInput {
   tail: StreamItem[];
@@ -149,7 +153,9 @@ export function createStreamPresentation() {
       // from being paid again when only the tail's array identity changed.
       historyRows = mergeSeparatedImageGalleries(
         mergeAdjacentThoughts(
-          projectPluginTimelineItems(input.tail, input.transform).flatMap<StreamItem>(nativeBlocks),
+          projectPluginTimelineItems(input.tail, input.transform).flatMap<StreamItem>((item) =>
+            mergeMessageImageBlocks(nativeBlocks(item)),
+          ),
         ),
       );
       historySource = input.tail;
@@ -159,7 +165,7 @@ export function createStreamPresentation() {
     const promoted: StreamItem[] = [];
     const nextLiveSources = new Map<string, AssistantMessageItem>();
     for (const item of projectPluginTimelineItems(input.head, input.transform, "streaming")) {
-      const blocks = nativeBlocks(item);
+      const blocks = mergeMessageImageBlocks(nativeBlocks(item));
       if (item.kind === "assistant_message") nextLiveSources.set(item.id, item);
       if (item.kind === "assistant_message" && blocks.length > 1) {
         promoted.push(...blocks.slice(0, -1));

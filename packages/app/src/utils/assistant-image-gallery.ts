@@ -64,8 +64,9 @@ export function groupAssistantImageBlocks(blocks: string[]): AssistantBlockItem[
     const settled = index === blocks.length - 1 ? block.replace(PARTIAL_IMAGE_TAIL, "") : block;
     let entries = parseGalleryBlock(settled);
     const caption = entries && !entries[0]!.caption ? standaloneCaption(items.at(-1)) : null;
+    let start = index;
     if (entries && caption) {
-      items.pop();
+      start = Number(items.pop()!.key.split(":")[1]);
       entries = [{ ...entries[0]!, caption }, ...entries.slice(1)];
     }
     const previous = items[items.length - 1];
@@ -74,7 +75,7 @@ export function groupAssistantImageBlocks(blocks: string[]): AssistantBlockItem[
       return;
     }
     if (entries) {
-      items.push({ kind: "images", key: `images:${index}`, images: [...entries], isLast: false });
+      items.push({ kind: "images", key: `images:${start}`, images: [...entries], isLast: false });
       return;
     }
     items.push({ kind: "markdown", key: `block:${index}`, block, isLast: false });
