@@ -266,9 +266,10 @@ function parseSteeringReplayShape(prompt: AgentPromptInput): SteeringReplayShape
 }
 
 function parseSettledAssistantImageMarkdown(prompt: AgentPromptInput): string | null {
-  const match = /^emit settled assistant image markdown:\s*(!\[[^\]\r\n]*\]\(.+\))\s*$/i.exec(
-    promptToText(prompt),
-  );
+  const match =
+    /^emit settled assistant image markdown:\s*([\s\S]*!\[[^\]\r\n]*\]\([\s\S]+?)\s*$/i.exec(
+      promptToText(prompt),
+    );
   return match?.[1] ?? null;
 }
 
