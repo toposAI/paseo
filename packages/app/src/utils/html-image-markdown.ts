@@ -1,4 +1,4 @@
-import MarkdownIt from "markdown-it";
+import { createMarkdownParser } from "@/utils/markdown-parser";
 
 /**
  * Chat markdown is parsed with `html: false`, so `<img src="…">` would show as raw text.
@@ -7,18 +7,23 @@ import MarkdownIt from "markdown-it";
  * Code (fences, indented blocks, backtick spans) is left as written.
  */
 
-const ATTRIBUTE = String.raw`\s+[^\s"'=<>\x60/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+))?`;
-// A backtick span (never across a blank line) is matched first so a tag inside it is skipped.
+// Whitespace inside a tag may wrap a line but never crosses a blank one.
+const SPACE = String.raw`(?:[ \t]+(?:\n[ \t]*)?|\n[ \t]*)`;
+const ATTRIBUTE =
+  SPACE + String.raw`[^\s"'=<>\x60/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|(?:(?!/>)[^\s"'=<>\x60])+))?`;
+// Backtick spans (never across a blank line) and comments are matched first so a tag inside
+// them is skipped. An escaped `\<img` stays text.
 const CODE_SPAN_OR_IMG = new RegExp(
   String.raw`(?<!\x60)(\x60+)(?!\x60)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!\x60)\1(?!\x60)` +
-    String.raw`|<img((?:${ATTRIBUTE})+)\s*/?>`,
+    String.raw`|<!--[\s\S]*?-->` +
+    String.raw`|(?<!\\)<img((?:${ATTRIBUTE})+)\s*/?>`,
   "gi",
 );
 const NAMED_VALUE = /([^\s"'=<>`/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
 const HAS_IMG = /<img\s/i;
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" };
 
-const blockParser = new MarkdownIt({ html: false });
+const blockParser = createMarkdownParser({ linkify: false });
 blockParser.core.ruler.disable("inline");
 
 function readAttributes(raw: string): Record<string, string> {
@@ -47,8 +52,21 @@ function rewriteText(text: string): string {
   );
 }
 
+// The same text is asked for by rendering, height estimates and gallery grouping.
+const CACHE_LIMIT = 200;
+const cache = new Map<string, string>();
+
 export function htmlImagesToMarkdown(markdown: string): string {
   if (!HAS_IMG.test(markdown)) return markdown;
+  const cached = cache.get(markdown);
+  if (cached !== undefined) return cached;
+  const result = rewriteOutsideCodeBlocks(markdown);
+  cache.set(markdown, result);
+  if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+  return result;
+}
+
+function rewriteOutsideCodeBlocks(markdown: string): string {
   const lines = markdown.split("\n");
   const codeRanges = blockParser
     .parse(markdown, {})

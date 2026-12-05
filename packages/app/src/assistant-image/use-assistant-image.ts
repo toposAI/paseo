@@ -359,7 +359,7 @@ function getAcquisitionFailure(input: {
     const reason = errorMessage(input.fileAcquisition.error, input.fallbackMessage);
     return {
       status: "failed",
-      message: reason.startsWith("ENOENT") ? input.missingFileMessage : reason,
+      message: /\bENOENT\b/.test(reason) ? input.missingFileMessage : reason,
     };
   }
   if (input.isDataImage && input.dataImageAttachment.status === "failed") {

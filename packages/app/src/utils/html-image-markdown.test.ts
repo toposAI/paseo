@@ -24,6 +24,9 @@ describe("htmlImagesToMarkdown", () => {
       '~~~\n<img src="/a.png">',
       '<img height="800">',
       '<img src="/a.png"',
+      '<img\n\nsrc="/a.png">',
+      '\\<img src="/a.png">',
+      '<!-- <img src="/a.png"> -->',
     ]) {
       expect(htmlImagesToMarkdown(text)).toBe(text);
     }
@@ -33,6 +36,17 @@ describe("htmlImagesToMarkdown", () => {
     expect(htmlImagesToMarkdown('```\n<img src="/a.png">\n```\n<img src="/b.png">')).toBe(
       '```\n<img src="/a.png">\n```\n![](</b.png>)',
     );
+  });
+
+  it("rewrites list continuation lines and unquoted self-closing tags", () => {
+    expect(htmlImagesToMarkdown('- a\n\n    <img src="/x.png">')).toBe("- a\n\n    ![](</x.png>)");
+    expect(htmlImagesToMarkdown("<img src=/a.png/>")).toBe("![](</a.png>)");
+  });
+
+  it("hides a half-written tag under a streaming gallery", () => {
+    expect(groupAssistantImageBlocks(['![a](/a.png)\n<img src="/b'])).toMatchObject([
+      { kind: "images", images: [{ source: "/a.png" }] },
+    ]);
   });
 
   it("renders as an image token", () => {
