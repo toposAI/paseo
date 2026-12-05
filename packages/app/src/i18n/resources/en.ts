@@ -382,6 +382,7 @@ export const en = {
       imageLoadFailed: "Couldn't load image",
       imageUnavailable: "Image unavailable",
       imagePreviewUnavailable: "Image preview unavailable.",
+      imageFileMissing: "Image file not found.",
       imagePreviewLoadFailed: "Unable to load image preview.",
       review: "Review",
       commentsOne: "1 comment",

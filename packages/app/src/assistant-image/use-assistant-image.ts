@@ -349,14 +349,17 @@ function getAcquisitionFailure(input: {
   preview: PreviewUrlState;
   hasDirectUri: boolean;
   fallbackMessage: string;
+  missingFileMessage: string;
 }): AssistantImageResult | null {
   if (!input.hasResolution) {
     return { status: "failed", message: input.fallbackMessage };
   }
   if (input.isFileSource && input.fileAcquisition.status === "failed") {
+    // The daemon's reason is raw English: say a missing file in the UI language.
+    const reason = errorMessage(input.fileAcquisition.error, input.fallbackMessage);
     return {
       status: "failed",
-      message: errorMessage(input.fileAcquisition.error, input.fallbackMessage),
+      message: /\bENOENT\b/.test(reason) ? input.missingFileMessage : reason,
     };
   }
   if (input.isDataImage && input.dataImageAttachment.status === "failed") {
@@ -513,6 +516,7 @@ export function useAssistantImage({
     preview,
     hasDirectUri: directUri !== null,
     fallbackMessage: t("message.attachments.imagePreviewLoadFailed"),
+    missingFileMessage: `${t("message.attachments.imageFileMissing")}\n${source}`,
   });
   if (acquisitionFailure) {
     return acquisitionFailure;

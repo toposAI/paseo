@@ -3,7 +3,7 @@ import {
   type AssistantImageEntry,
 } from "@/utils/assistant-image-metadata";
 
-const PARTIAL_IMAGE_TAIL = /!(?:\[[^\]]*)?(?:\]\([^)]*)?$/;
+const PARTIAL_IMAGE_TAIL = /(?:!(?:\[[^\]]*)?(?:\]\([^)]*)?|<img(?:\s[^<>]*)?)$/i;
 
 export type AssistantBlockItem =
   | { kind: "markdown"; key: string; start: number; block: string; isLast: boolean }

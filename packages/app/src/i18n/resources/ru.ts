@@ -389,6 +389,7 @@ export const ru: TranslationResources = {
       imageLoadFailed: "Не удалось загрузить изображение",
       imageUnavailable: "Изображение недоступно",
       imagePreviewUnavailable: "Предварительный просмотр изображения недоступен.",
+      imageFileMissing: "Файл изображения не найден.",
       imagePreviewLoadFailed: "Не удалось загрузить предварительный просмотр изображения.",
       review: "Ревью",
       commentsOne: "1 комментарий",

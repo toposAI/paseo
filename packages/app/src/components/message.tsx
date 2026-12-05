@@ -77,6 +77,7 @@ import { useStableEvent } from "@/hooks/use-stable-event";
 import { HighlightedCodeBlock } from "@/components/highlighted-code-block";
 import { MarkdownFenceBlock } from "@/components/markdown/fence";
 import type { MarkdownPhase } from "@/components/markdown/fence/types";
+import { htmlImagesToMarkdown } from "@/utils/html-image-markdown";
 import { splitMarkdownBlocks } from "@/utils/split-markdown-blocks";
 import { useRevealedText } from "@/hooks/use-revealed-text";
 import { colorMarkdownLinkChildren } from "@/components/markdown/link-children";
@@ -872,6 +873,8 @@ export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
   },
 }));
 
+const FAILED_IMAGE_HEIGHT = 160;
+
 function AssistantMarkdownImage({
   source,
   occurrenceKey,
@@ -930,9 +933,16 @@ function AssistantMarkdownImage({
   useEffect(() => {
     if (aspectRatio) onAspectRatio?.(aspectRatio);
   }, [aspectRatio, onAspectRatio]);
+  // A gallery sizes its slot from aspect ratios; shrink a failed one to the error frame.
+  const failed = image.status === "failed";
+  useEffect(() => {
+    if (failed && layoutSize && layoutSize.height > FAILED_IMAGE_HEIGHT) {
+      onAspectRatio?.(layoutSize.width / FAILED_IMAGE_HEIGHT);
+    }
+  }, [failed, layoutSize, onAspectRatio]);
   const imageSizeStyle = useMemo<ViewStyle>(() => {
     if (layoutSize) return { width: layoutSize.width, height: layoutSize.height };
-    if (image.status === "failed") return { height: 160 };
+    if (image.status === "failed") return { height: FAILED_IMAGE_HEIGHT };
     return {
       aspectRatio: aspectRatio ?? ASSISTANT_IMAGE_DEFAULT_ASPECT_RATIO,
       maxHeight: windowHeight * ASSISTANT_IMAGE_MAX_HEIGHT_RATIO,
@@ -1576,7 +1586,7 @@ function MarkdownListView({
 export const AssistantMessage = memo(function AssistantMessage({
   renderFullContent = false,
   occurrenceKey,
-  message,
+  message: rawMessage,
   timestamp: _timestamp,
   workspaceRoot,
   serverId,
@@ -1585,6 +1595,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   phase,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
+  const message = useMemo(() => htmlImagesToMarkdown(rawMessage), [rawMessage]);
   const markdownParser = useMemo(createAssistantMarkdownParser, []);
   const streamingMarkdownParser = useMemo(
     () => createAssistantMarkdownParser({ streaming: true }),

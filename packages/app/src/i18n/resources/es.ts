@@ -391,6 +391,7 @@ export const es: TranslationResources = {
       imageLoadFailed: "No se pudo cargar la imagen",
       imageUnavailable: "Imagen no disponible",
       imagePreviewUnavailable: "Vista previa de la imagen no disponible.",
+      imageFileMissing: "No se encontró el archivo de imagen.",
       imagePreviewLoadFailed: "No se puede cargar la vista previa de la imagen.",
       review: "Revisión",
       commentsOne: "1 comentario",

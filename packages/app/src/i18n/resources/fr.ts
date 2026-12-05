@@ -391,6 +391,7 @@ export const fr: TranslationResources = {
       imageLoadFailed: "Impossible de charger l’image",
       imageUnavailable: "Image indisponible",
       imagePreviewUnavailable: "Aperçu de l’image indisponible.",
+      imageFileMissing: "Fichier image introuvable.",
       imagePreviewLoadFailed: "Impossible de charger l’aperçu de l’image.",
       review: "Revue",
       commentsOne: "1 commentaire",
