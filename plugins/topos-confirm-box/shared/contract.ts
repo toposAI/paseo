@@ -1121,3 +1121,72 @@ export const windowBInstructionsRpc = defineRpc({
 });
 export type WindowBInstructionsOutput = z.infer<typeof windowBInstructionsRpc.output>;
 export type WindowBInstruction = WindowBInstructionsOutput["items"][number];
+
+// ---------------------------------------------------------------- 子スレの起動先(2026-11-24 ui-62740be966)
+
+/**
+ * 読み書きの正本は Python 1本(`scripts/child_provider_mode.py`)。ここはその JSON の写しで、
+ * 画面は `show`/`set` の結果をそのまま描く(文言は server 側で `shared/spawn-provider.ts` が作る)。
+ */
+export const spawnProviderShowRpc = defineRpc({
+  name: "topos.spawn-provider.show",
+  input: z.object({}),
+  output: z.object({
+    ok: z.boolean(),
+    /** 1行目(「子スレ: Claude(Sonnet 5.5)」)。読めなければ「子スレ: 読めない」。 */
+    line: z.string(),
+    /** 2行目(依頼の種類によっては別の先で立つとき)。 */
+    ui_line: z.string().nullable(),
+    candidates: z.array(
+      z.object({
+        name: z.string(),
+        label: z.string(),
+        detail: z.string(),
+        metered: z.boolean(),
+        current: z.boolean(),
+        /** 候補の行の文(server が作る。画面は描くだけ)。 */
+        option_text: z.string(),
+      }),
+    ),
+    /** 走行中の子スレが実際に何で立っているか(文は python が作る)。mismatch は設定と違う先の本数。 */
+    running: z.object({ line: z.string(), mismatch: z.number().int() }).optional(),
+    /** 読めなかった理由。 */
+    error: z.string().optional(),
+  }),
+});
+
+/** 既定の起動先を切り替える。code: 0=切り替わった / 2=受け付けない / 3=書いたが実際の起動先と食い違う。 */
+export const spawnProviderSetRpc = defineRpc({
+  name: "topos.spawn-provider.set",
+  input: z.object({
+    name: z.string().min(1).max(64),
+    /** 従量課金へ変えることを画面で一度確かめた印。 */
+    confirm_metered: z.boolean().default(false),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    code: z.number().int(),
+    tone: z.enum(["ok", "error"]),
+    /** 画面へ出す文(成功なら「子スレ: …」、失敗なら理由)。 */
+    message: z.string(),
+    /** 従量なので確かめが要る(もう一度押す)。 */
+    needs_confirm: z.boolean().optional(),
+    /** 切り替えた後の姿(あれば画面はこれをそのまま出す)。 */
+    show: spawnProviderShowRpc.output.optional(),
+  }),
+});
+
+export interface SpawnProviderNowOut {
+  candidate?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  thinking?: string | null;
+  reason?: string | null;
+  fallback?: boolean | null;
+  allowed?: boolean | null;
+}
+export type SpawnProviderCandidateOut = z.infer<
+  typeof spawnProviderShowRpc.output
+>["candidates"][number];
+export type SpawnProviderShowOut = z.infer<typeof spawnProviderShowRpc.output>;
+export type SpawnProviderSetOut = z.infer<typeof spawnProviderSetRpc.output>;

@@ -1,7 +1,16 @@
 import { router } from "expo-router";
 import { FolderPlus, GitBranch, Settings } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import {
   Pressable,
   ScrollView,
@@ -39,6 +48,7 @@ import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { buildSettingsRoute } from "@/utils/host-routes";
 import { UsageSidebarItem, UsageSidebarRoot } from "@/usage";
+import { SpawnProviderItem } from "@/usage/spawn-provider-item";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 
 type SidebarTheme = ReturnType<typeof useUnistyles>["theme"];
@@ -305,7 +315,11 @@ function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void
               onBeforeNavigate={onBeforeNavigate}
             />
           ) : (
-            <UsageSidebarItem key={item.key} />
+            <Fragment key={item.key}>
+              {/* 子スレの起動先は使用量の真上に1行で出す(2026-11-24 ui-62740be966)。プラグインが無ければ何も出さない。 */}
+              <SpawnProviderItem />
+              <UsageSidebarItem />
+            </Fragment>
           ),
         )}
       </View>

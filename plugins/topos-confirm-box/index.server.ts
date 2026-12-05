@@ -53,6 +53,8 @@ import {
   priorityStandingRpc,
   walltalkRetiredRpc,
   windowBInstructionsRpc,
+  spawnProviderShowRpc,
+  spawnProviderSetRpc,
   REJECT_CHOICE,
 } from "./shared/contract.js";
 import { appendAck } from "./server/ack.js";
@@ -136,6 +138,11 @@ import { cachedWindowBRunner, resolveWindowBRunner } from "./server/windowb-inst
 import { fileStamp, stampedCache } from "./server/stamped-cache.js";
 import { collectSources } from "./server/stamp-sources.js";
 import { compactInstructionJobs } from "./shared/windowb-compact.js";
+import {
+  cachedSpawnProviderReader,
+  resolveSpawnProviderReader,
+  resolveSpawnProviderSetter,
+} from "./server/spawn-provider.js";
 import { isRetiredWalltalk } from "./server/walltalk-retired.js";
 import {
   childThreadsArchiveRpc,
@@ -951,6 +958,17 @@ export default function contribute(server: PluginServerContext) {
 
   // 窓口Bの右側の「指示の一覧」。組み立ても Python 1か所に任せ、ここは呼んで返すだけ(読み取り専用)。
   // スクリプトの有無は呼ぶたびに見る(デーモンを止めずにチェックアウトを移しても読み直せる)。
+  // サイドバー下端・使用量の真上の「子スレの起動先」。読み書きは `scripts/child_provider_mode.py` だけを通し、
+  // 切り替えたら読んだ内容を捨てる。
+  const spawnProviderReader = cachedSpawnProviderReader(resolveSpawnProviderReader());
+  const spawnProviderSetter = resolveSpawnProviderSetter(spawnProviderReader);
+  server.handle(spawnProviderShowRpc, async () => spawnProviderReader());
+  server.handle(spawnProviderSetRpc, async (input) => {
+    const result = await spawnProviderSetter(input);
+    spawnProviderReader.forget();
+    return result;
+  });
+
   server.handle(windowBInstructionsRpc, async (input) =>
     compactInstructionJobs(await windowBRunner(input.limit)),
   );
