@@ -63,7 +63,7 @@ test("show は CLI を呼び、画面がそのまま描ける形へ直す", asyn
   assert.equal(s.line, "Claude(Sonnet 5.5)");
   assert.deepEqual(
     s.candidates.map((c) => c.option_text),
-    ["Claude(Sonnet 5.5)  ✓", "OpenCodeGo(DeepSeek)  従量"],
+    ["Claude  ✓\nSonnet 5.5", "OpenCodeGo  従量\nDeepSeek"],
   );
   assert.match(fs.readFileSync(log, "utf8"), /'show', '--json'/);
 });

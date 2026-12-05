@@ -121,7 +121,7 @@ export function SpawnProviderItem() {
           ok: false,
           code: 2,
           tone: "ok",
-          message: `${row.option_text} は従量課金です。もう一度押すと切り替えます`,
+          message: `${row.label} は従量課金です。もう一度押すと切り替えます`,
         });
         return;
       }
@@ -205,7 +205,7 @@ function Trigger({
         </Text>
       ) : null}
       {running ? (
-        <Text numberOfLines={2} style={runningStyle} testID="sidebar-spawn-provider-running">
+        <Text numberOfLines={4} style={runningStyle} testID="sidebar-spawn-provider-running">
           {running.line}
         </Text>
       ) : null}
@@ -260,7 +260,7 @@ function Option({
       style={style}
       testID={`sidebar-spawn-provider-option-${row.name}`}
     >
-      <Text numberOfLines={2} style={textStyle}>
+      <Text numberOfLines={3} style={textStyle}>
         {row.option_text}
       </Text>
     </Pressable>

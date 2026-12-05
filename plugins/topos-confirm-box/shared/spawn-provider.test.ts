@@ -72,14 +72,14 @@ test("従量の候補だけ一度確かめる(同じ候補をもう一度押し�
 test("候補の行はいまの先に ✓ を、従量に印を付ける", () => {
   assert.equal(
     spawnProviderOptionText(candidate("claude", { label: "Claude", detail: "Sonnet 5.5" }), true),
-    "Claude(Sonnet 5.5)  ✓",
+    "Claude  ✓\nSonnet 5.5",
   );
   assert.equal(
     spawnProviderOptionText(
       candidate("opencodego", { label: "OpenCodeGo", detail: "DeepSeek", metered: true }),
       false,
     ),
-    "OpenCodeGo(DeepSeek)  従量",
+    "OpenCodeGo  従量\nDeepSeek",
   );
   assert.equal(spawnProviderOptionText(candidate("fable"), false), "fable");
 });

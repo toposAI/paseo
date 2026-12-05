@@ -52,6 +52,7 @@ export function spawnProviderOptionText(
   current: boolean,
 ): string {
   const marks = [current ? "✓" : "", row.metered ? "従量" : ""].filter(Boolean);
-  const suffix = marks.length ? `  ${marks.join("・")}` : "";
-  return `${spawnProviderLabel(row)}${suffix}`;
+  const head = marks.length ? `${candidateName(row)}  ${marks.join("・")}` : candidateName(row);
+  // 説明は次の行へ送る(長いモデル名が名前の途中で折れないように)。
+  return row.detail ? `${head}\n${row.detail}` : head;
 }
