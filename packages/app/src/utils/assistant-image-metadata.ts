@@ -1,3 +1,4 @@
+import { htmlImagesToMarkdown } from "@/utils/html-image-markdown";
 import { resolveAssistantImageSource } from "@/utils/assistant-image-source";
 import { createImageSourceCacheKey } from "@/attachments/utils";
 
@@ -58,8 +59,9 @@ function parseAssistantImageMarkdown(markdown: string): {
   sources: string[];
   hasNonImageText: boolean;
 } {
+  const normalizedMarkdown = htmlImagesToMarkdown(markdown);
   const sources: string[] = [];
-  for (const match of markdown.matchAll(MARKDOWN_IMAGE_PATTERN)) {
+  for (const match of normalizedMarkdown.matchAll(MARKDOWN_IMAGE_PATTERN)) {
     const normalized = normalizeAssistantImageSourceToken(match[1] ?? "");
     if (normalized) {
       sources.push(normalized);
@@ -67,7 +69,7 @@ function parseAssistantImageMarkdown(markdown: string): {
   }
   return {
     sources,
-    hasNonImageText: markdown.replace(MARKDOWN_IMAGE_PATTERN, "").trim().length > 0,
+    hasNonImageText: normalizedMarkdown.replace(MARKDOWN_IMAGE_PATTERN, "").trim().length > 0,
   };
 }
 
@@ -166,7 +168,7 @@ const MARKDOWN_IMAGE_WITH_ALT_PATTERN = /!\[([^\]]*)]\((<[^>]+>|[^)\n]+)\)/g;
 
 /** Entries of a block made only of images (blank space between them), else null. */
 export function parseAssistantImageOnlyBlock(block: string): AssistantImageEntry[] | null {
-  if (block.replace(MARKDOWN_IMAGE_PATTERN, "").trim().length > 0) {
+  if (htmlImagesToMarkdown(block).replace(MARKDOWN_IMAGE_PATTERN, "").trim().length > 0) {
     return null;
   }
   const entries = parseAssistantImageMarkdownEntries(block);
@@ -176,7 +178,7 @@ export function parseAssistantImageOnlyBlock(block: string): AssistantImageEntry
 /** Every image of a Markdown text, in order, whether or not text surrounds it. */
 export function parseAssistantImageMarkdownEntries(markdown: string): AssistantImageEntry[] {
   const entries: AssistantImageEntry[] = [];
-  for (const match of markdown.matchAll(MARKDOWN_IMAGE_WITH_ALT_PATTERN)) {
+  for (const match of htmlImagesToMarkdown(markdown).matchAll(MARKDOWN_IMAGE_WITH_ALT_PATTERN)) {
     const source = normalizeAssistantImageSourceToken(match[2] ?? "");
     if (source) {
       entries.push({ source, alt: match[1] || undefined });

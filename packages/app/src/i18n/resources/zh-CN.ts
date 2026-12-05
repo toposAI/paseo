@@ -384,6 +384,7 @@ export const zhCN: TranslationResources = {
       imageLoadFailed: "无法加载图片",
       imageUnavailable: "图片不可用",
       imagePreviewUnavailable: "图片预览不可用。",
+      imageFileMissing: "找不到图片文件。",
       imagePreviewLoadFailed: "无法加载图片预览。",
       review: "审查",
       commentsOne: "1 条评论",

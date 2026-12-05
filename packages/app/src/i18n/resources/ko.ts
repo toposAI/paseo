@@ -387,6 +387,7 @@ export const ko: TranslationResources = {
       imageLoadFailed: "이미지를 불러올 수 없습니다",
       imageUnavailable: "이미지를 사용할 수 없습니다",
       imagePreviewUnavailable: "이미지 미리보기를 사용할 수 없습니다.",
+      imageFileMissing: "이미지 파일을 찾을 수 없습니다.",
       imagePreviewLoadFailed: "이미지 미리보기를 불러올 수 없습니다.",
       review: "리뷰",
       commentsOne: "댓글 1개",

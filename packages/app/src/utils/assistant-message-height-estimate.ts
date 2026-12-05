@@ -2,6 +2,7 @@ import {
   type AssistantMessageHeightEstimateInput,
   estimateAssistantMessageHeightFromCache as estimateAssistantImageMessageHeightFromCache,
 } from "@/utils/assistant-image-metadata";
+import { htmlImagesToMarkdown } from "@/utils/html-image-markdown";
 import { splitMarkdownBlocks } from "@/utils/split-markdown-blocks";
 
 const ASSISTANT_MARKDOWN_BLOCK_HEIGHT_CACHE_LIMIT = 1000;
@@ -114,6 +115,8 @@ export function estimateAssistantMessageHeightFromCache({
   contentMaxWidth,
   imageContext,
 }: AssistantMessageHeightEstimateInput): number | null {
+  // The same text AssistantMessage renders, so measured block heights are found again.
+  markdown = htmlImagesToMarkdown(markdown);
   return (
     estimateAssistantMarkdownBlockHeightFromCache(markdown, contentMaxWidth) ??
     estimateAssistantImageMessageHeightFromCache({ markdown, contentMaxWidth, imageContext })

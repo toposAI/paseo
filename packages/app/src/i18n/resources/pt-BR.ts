@@ -389,6 +389,7 @@ export const ptBR: TranslationResources = {
       imageLoadFailed: "Não foi possível carregar a imagem",
       imageUnavailable: "Imagem indisponível",
       imagePreviewUnavailable: "Prévia da imagem indisponível.",
+      imageFileMissing: "Arquivo de imagem não encontrado.",
       imagePreviewLoadFailed: "Não foi possível carregar a prévia da imagem.",
       review: "Revisão",
       commentsOne: "1 comentário",

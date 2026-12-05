@@ -384,6 +384,7 @@ export const ar: TranslationResources = {
       imageLoadFailed: "تعذر تحميل الصورة",
       imageUnavailable: "الصورة غير متاحة",
       imagePreviewUnavailable: "معاينة الصورة غير متاحة.",
+      imageFileMissing: "ملف الصورة غير موجود.",
       imagePreviewLoadFailed: "غير قادر على تحميل معاينة الصورة.",
       review: "مراجعة",
       commentsOne: "تعليق واحد",

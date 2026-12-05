@@ -391,6 +391,7 @@ export const ja: TranslationResources = {
       imageLoadFailed: "画像を読み込めませんでした",
       imageUnavailable: "画像が利用できません",
       imagePreviewUnavailable: "画像プレビューは利用できません。",
+      imageFileMissing: "画像ファイルが見つかりません。",
       imagePreviewLoadFailed: "画像プレビューを読み込めません。",
       review: "レビュー",
       commentsOne: "1件のコメント",
