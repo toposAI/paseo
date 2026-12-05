@@ -260,7 +260,7 @@ function Option({
       style={style}
       testID={`sidebar-spawn-provider-option-${row.name}`}
     >
-      <Text numberOfLines={1} style={textStyle}>
+      <Text numberOfLines={2} style={textStyle}>
         {row.option_text}
       </Text>
     </Pressable>
