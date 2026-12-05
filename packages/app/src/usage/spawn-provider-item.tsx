@@ -22,6 +22,7 @@ import { useInstalledPlugins } from "@/plugins/registry";
 import {
   CHECKING_LINE,
   INITIAL_SPAWN_READ,
+  REFRESH_MS,
   UNREADABLE_LINE,
   nextSpawnRead,
   pollSpawnProvider,
@@ -84,6 +85,7 @@ export function SpawnProviderItem() {
   const readRef = useRef<SpawnReadState<SpawnProviderShow>>(INITIAL_SPAWN_READ);
   // 切り替えのたびに進め、読み直しを最初からやり直す(切り替え前の読み取りの返事を捨てる)。
   const [generation, setGeneration] = useState(0);
+  const generationRef = useRef(0);
   const [open, setOpen] = useState(false);
   // 従量課金の「一度確かめ」は時刻つき。押してから10秒で失効し、候補が変われば捨てる。
   const [armed, setArmed] = useState<{ name: string; at: number } | null>(null);
@@ -105,7 +107,11 @@ export function SpawnProviderItem() {
 
   useEffect(() => {
     if (!invoke) return undefined;
-    return pollSpawnProvider(() => invoke(SHOW_RPC, {}) as Promise<SpawnProviderShow>, apply);
+    return pollSpawnProvider(
+      () => invoke(SHOW_RPC, {}) as Promise<SpawnProviderShow>,
+      // 切り替え後、この繰り返しが止まる前に届いた古い返事は捨てる。
+      (value) => (generation === generationRef.current ? apply(value) : REFRESH_MS),
+    );
   }, [invoke, apply, generation]);
 
   const toggleOpen = useCallback(() => {
@@ -136,8 +142,9 @@ export function SpawnProviderItem() {
           name: row.name,
           confirm_metered: row.metered,
         })) as SpawnProviderSet;
+        generationRef.current += 1;
+        setGeneration(generationRef.current);
         if (res.show) apply(res.show);
-        setGeneration((g) => g + 1);
         setNotice(res);
         setOpen(false);
       } catch (e) {

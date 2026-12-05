@@ -87,6 +87,19 @@ describe("pollSpawnProvider", () => {
     stop();
   });
 
+  it("keeps reading when handling an answer throws", async () => {
+    const read = vi.fn(async () => "v");
+    const seen: (string | null)[] = [];
+    const stop = pollSpawnProvider(read, (v) => {
+      seen.push(v);
+      if (v !== null) throw new Error("broken answer");
+      return RETRY_MS;
+    });
+    await vi.advanceTimersByTimeAsync(RETRY_MS);
+    expect(seen).toEqual(["v", null, "v", null]);
+    stop();
+  });
+
   it("drops the answer that arrives after stop", async () => {
     const onResult = vi.fn(() => REFRESH_MS);
     pollSpawnProvider(async () => "v", onResult)();

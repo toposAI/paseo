@@ -49,13 +49,22 @@ export function pollSpawnProvider<T>(
 ): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // 返事の形が壊れていて処理が投げても、失敗に数えて読み直しを続ける(黙って止まらない)。
+  const handle = (value: T | null): number => {
+    try {
+      return onResult(value);
+    } catch (error) {
+      console.warn("spawn provider: unusable answer", error);
+      return value === null ? RETRY_MS : handle(null);
+    }
+  };
   const tick = () => {
     let done = false;
     const finish = (value: T | null) => {
       if (done || stopped) return;
       done = true;
       clearTimeout(timer);
-      timer = setTimeout(tick, onResult(value));
+      timer = setTimeout(tick, handle(value));
     };
     timer = setTimeout(() => finish(null), READ_TIMEOUT_MS);
     read().then(finish, () => finish(null));
