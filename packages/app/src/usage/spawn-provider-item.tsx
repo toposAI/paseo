@@ -5,17 +5,33 @@
  * 決めるのは Python 1本(`scripts/child_provider_mode.py show|set`)で、確認箱プラグインの RPC
  * (`topos.spawn-provider.show|set`)を通して呼ぶ。この画面はファイルを書かない。候補は Python が決めた
  * 有効なものだけ(status の要らない先は出さない)。従量課金の候補は一度押して確かめ、もう一度押したら切り替える。
- * 1分ごとに読み直す(別のスレで既定が変わっても画面が追いつく)。読めないときは「読めない」と出す
- * (空欄にして黙って消さない)。プラグインが無ければ何も出さない。文言はサーバーが作る(表示の規則の正本は
+ * 1分ごとに読み直す(別のスレで既定が変わっても画面が追いつく)。返事待ちと一時の失敗は「確認中」で
+ * 数秒後に読み直し、続けて失敗したら「読めない」と出す(`spawn-provider-read.ts`。空欄にして黙って消さない)。プラグインが無ければ何も出さない。文言はサーバーが作る(表示の規則の正本は
  * プラグインの `shared/spawn-provider.ts`)。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import {
+  Pressable,
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type PressableStateCallbackType,
+} from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useInstalledPlugins } from "@/plugins/registry";
+import {
+  CHECKING_LINE,
+  INITIAL_SPAWN_READ,
+  UNREADABLE_LINE,
+  nextSpawnRead,
+  pollSpawnProvider,
+  spawnReadDelay,
+  spawnReadStatus,
+  type SpawnReadState,
+  type SpawnReadStatus,
+} from "./spawn-provider-read";
 
 const PLUGIN_ID = "topos-confirm-box";
-const REFRESH_MS = 60_000;
 /** 「一度確かめ」の有効時間。過ぎたらもう一度押させる(閉じて開き直しても消える)。 */
 const ARMED_MS = 10_000;
 
@@ -63,8 +79,11 @@ interface SpawnProviderSet {
 export function SpawnProviderItem() {
   const plugin = useInstalledPlugins().find((p) => p.id === PLUGIN_ID);
   const invoke = plugin?.invoke as Invoke | undefined;
-  const [show, setShow] = useState<SpawnProviderShow | null>(null);
-  const [unreadable, setUnreadable] = useState(false);
+  const [readState, setReadState] = useState<SpawnReadState<SpawnProviderShow>>(INITIAL_SPAWN_READ);
+  // 読み直しの間隔を決めるのに最新の状態が要るので、参照にも持つ。
+  const readRef = useRef<SpawnReadState<SpawnProviderShow>>(INITIAL_SPAWN_READ);
+  // 切り替えのたびに進め、読み直しを最初からやり直す(切り替え前の読み取りの返事を捨てる)。
+  const [generation, setGeneration] = useState(0);
   const [open, setOpen] = useState(false);
   // 従量課金の「一度確かめ」は時刻つき。押してから10秒で失効し、候補が変われば捨てる。
   const [armed, setArmed] = useState<{ name: string; at: number } | null>(null);
@@ -73,35 +92,21 @@ export function SpawnProviderItem() {
   // 候補の並びの指紋。読むたびに変わったら確かめをやり直させる(参照は使うが描画には使わない)。
   const signatureRef = useRef("");
 
-  const read = useCallback(() => {
-    if (!invoke) return;
-    invoke(SHOW_RPC, {}).then(
-      (s) => {
-        const value = s as SpawnProviderShow;
-        const signature = value.candidates.map((c) => c.name).join(",");
-        if (signature !== signatureRef.current) {
-          signatureRef.current = signature;
-          setArmed(null);
-        }
-        setShow(value);
-        setUnreadable(!value.ok);
-        return value;
-      },
-      // 読めなくなったら古い起動先を残さない(残すと「読めた値」に見える)。イベントの中で書く。
-      () => {
-        signatureRef.current = "";
-        setArmed(null);
-        setShow(null);
-        setUnreadable(true);
-      },
-    );
-  }, [invoke]);
+  const apply = useCallback((value: SpawnProviderShow | null) => {
+    const signature = value ? value.candidates.map((c) => c.name).join(",") : "";
+    if (signature !== signatureRef.current) {
+      signatureRef.current = signature;
+      setArmed(null);
+    }
+    readRef.current = nextSpawnRead(readRef.current, value);
+    setReadState(readRef.current);
+    return spawnReadDelay(readRef.current);
+  }, []);
 
   useEffect(() => {
-    read();
-    const timer = setInterval(read, REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [read]);
+    if (!invoke) return undefined;
+    return pollSpawnProvider(() => invoke(SHOW_RPC, {}) as Promise<SpawnProviderShow>, apply);
+  }, [invoke, apply, generation]);
 
   const toggleOpen = useCallback(() => {
     // 開き直しは「一度確かめ」のやり直し(閉じた間に押した分を引き継がない)。
@@ -131,10 +136,8 @@ export function SpawnProviderItem() {
           name: row.name,
           confirm_metered: row.metered,
         })) as SpawnProviderSet;
-        if (res.show) {
-          setShow(res.show);
-          setUnreadable(!res.show.ok);
-        }
+        if (res.show) apply(res.show);
+        setGeneration((g) => g + 1);
         setNotice(res);
         setOpen(false);
       } catch (e) {
@@ -149,37 +152,52 @@ export function SpawnProviderItem() {
         setBusy(false);
       }
     },
-    [invoke, busy, armed],
+    [invoke, busy, armed, apply],
   );
 
   if (!plugin) return null;
-  const line = show?.line ?? "子スレ: 読めない";
-  const candidates = show?.candidates ?? [];
+  const status = spawnReadStatus(readState);
+  const show = status === "ready" ? readState.value : null;
+  const candidates = readState.value?.candidates ?? [];
 
   return (
     <View style={styles.container} testID="sidebar-spawn-provider">
-      <Trigger line={line} show={show} unreadable={unreadable} open={open} onPress={toggleOpen} />
-      {open ? (
-        <Options rows={candidates} unreadable={unreadable} busy={busy} onChoose={choose} />
-      ) : null}
+      <Trigger show={show} status={status} open={open} onPress={toggleOpen} />
+      {open ? <Options rows={candidates} status={status} busy={busy} onChoose={choose} /> : null}
       {notice ? <Notice notice={notice} /> : null}
     </View>
   );
 }
 
 function Trigger({
-  line,
   show,
-  unreadable,
+  status,
   open,
   onPress,
 }: {
-  line: string;
   show: SpawnProviderShow | null;
-  unreadable: boolean;
+  status: SpawnReadStatus;
   open: boolean;
   onPress: () => void;
 }) {
+  const unreadable = status === "unreadable";
+  const line = show?.line ?? (unreadable ? UNREADABLE_LINE : CHECKING_LINE);
+  // 通常表示の高さを覚え、確認中・読めないの間も同じ高さを保つ(上の一覧が上下に揺れない)。
+  const [readyHeight, setReadyHeight] = useState(0);
+  const keepHeight = useCallback(
+    (e: LayoutChangeEvent) => {
+      if (show) setReadyHeight(e.nativeEvent.layout.height);
+    },
+    [show],
+  );
+  const heldStyle = useMemo(
+    () => (!show && readyHeight > 0 ? { minHeight: readyHeight } : null),
+    [show, readyHeight],
+  );
+  const pressableStyle = useCallback(
+    (pressState: PressableStateCallbackType) => [triggerStyle(pressState), heldStyle],
+    [heldStyle],
+  );
   const uiLine = show?.ui_line ?? null;
   const running = show?.running ?? null;
   const state = useMemo(() => ({ expanded: open }), [open]);
@@ -193,7 +211,8 @@ function Trigger({
       accessibilityRole="button"
       accessibilityLabel={running ? `${line} ${running.line}` : line}
       accessibilityState={state}
-      style={triggerStyle}
+      style={pressableStyle}
+      onLayout={keepHeight}
       testID="sidebar-spawn-provider-line"
     >
       <Text numberOfLines={2} style={lineStyle}>
@@ -215,27 +234,31 @@ function Trigger({
 
 function Options({
   rows,
-  unreadable,
+  status,
   busy,
   onChoose,
 }: {
   rows: Candidate[];
-  unreadable: boolean;
+  status: SpawnReadStatus;
   busy: boolean;
   onChoose: (row: Candidate) => void;
 }) {
   return (
     <View style={styles.options} testID="sidebar-spawn-provider-options">
       {rows.length === 0 ? (
-        <Text style={styles.optionText}>
-          {unreadable ? "候補を読めません" : "選べる先がありません"}
-        </Text>
+        <Text style={styles.optionText}>{EMPTY_OPTIONS_TEXT[status]}</Text>
       ) : (
         rows.map((row) => <Option key={row.name} row={row} busy={busy} onChoose={onChoose} />)
       )}
     </View>
   );
 }
+
+const EMPTY_OPTIONS_TEXT: Record<SpawnReadStatus, string> = {
+  checking: "候補を確認中",
+  unreadable: "候補を読めません",
+  ready: "選べる先がありません",
+};
 
 function Option({
   row,
