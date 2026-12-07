@@ -1,6 +1,7 @@
-import { watch, type FSWatcher } from "node:fs";
+import { watch } from "node:fs";
 import path from "node:path";
 import type { FileVersion } from "@getpaseo/protocol/messages";
+import { createSharedDirectoryWatches } from "../file-observer/shared-watch.js";
 import { getExplorerFileVersion, resolveExplorerFilePath } from "./service.js";
 
 interface FileWatch {
@@ -33,9 +34,14 @@ interface ObservedFile {
   fallback: ReturnType<typeof setInterval> | null;
 }
 
+// Files of one folder share its watch, and a quickly reopened file reuses it.
+const directoryWatches = createSharedDirectoryWatches((directory, listener) =>
+  watch(directory, listener),
+);
+
 const nodeDependencies: FileObserverDependencies = {
   watchDirectory(directory, onChange, onError) {
-    const watcher: FSWatcher = watch(directory, (_event, filename) => {
+    const watcher = directoryWatches.watch(directory, (_event, filename) => {
       onChange(filename === null ? null : filename.toString());
     });
     watcher.on("error", onError);

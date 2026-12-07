@@ -39,13 +39,13 @@ type WatchDirectory = (
   on(event: "error", listener: (error: Error) => void): unknown;
 };
 
-const watchDirectory: WatchDirectory = (root, listener) =>
+export const watchRecursive: WatchDirectory = (root, listener) =>
   watch(root, { recursive: true }, listener);
 
 export function createNativeRecursiveBackend(
   host: ObservationHost,
   paths: ObserverPaths,
-  observe: WatchDirectory = watchDirectory,
+  observe: WatchDirectory = watchRecursive,
 ): ObservationBackend {
   return new NativeRecursiveBackend(host, paths, observe);
 }

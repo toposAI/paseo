@@ -1,9 +1,10 @@
 import { resolve } from "node:path";
 import type { CreateObservationBackend, ObserverMetrics } from "./internal/contracts.js";
 import { createLinuxBackend } from "./internal/linux.js";
-import { createNativeRecursiveBackend } from "./internal/native-recursive.js";
+import { createNativeRecursiveBackend, watchRecursive } from "./internal/native-recursive.js";
 import { createManagedObservation, type ManagedObservation } from "./internal/observation.js";
 import { createObserverPaths } from "./internal/paths.js";
+import { createSharedDirectoryWatches, type OpenDirectoryWatch } from "./shared-watch.js";
 
 export type FileChangeType = "create" | "update" | "delete";
 
@@ -59,14 +60,17 @@ export interface FileObserver {
 
 export type SubscribeToFileChanges = FileObserver["subscribe"];
 
-export function createFileObserver(): FileObserver {
+export function createFileObserver(
+  options: { watch?: OpenDirectoryWatch; lingerMs?: number } = {},
+): FileObserver {
   const platform = process.platform;
   const paths = createObserverPaths(platform);
+  const watches = createSharedDirectoryWatches(options.watch ?? watchRecursive, options.lingerMs);
   const createBackend: CreateObservationBackend =
     platform === "darwin" || platform === "win32"
-      ? (host) => createNativeRecursiveBackend(host, paths)
+      ? (host) => createNativeRecursiveBackend(host, paths, watches.watch)
       : (host) => createLinuxBackend(host, paths);
-  return new FileObserverService(createBackend, paths);
+  return new FileObserverService(createBackend, paths, () => watches.dispose());
 }
 
 class FileObserverService implements FileObserver {
@@ -86,6 +90,7 @@ class FileObserverService implements FileObserver {
   constructor(
     private readonly createBackend: CreateObservationBackend,
     private readonly paths: ReturnType<typeof createObserverPaths>,
+    private readonly releaseWatches: () => void,
   ) {}
 
   async subscribe(
@@ -151,7 +156,7 @@ class FileObserverService implements FileObserver {
     this.state = { status: "closed" };
     this.closePromise = Promise.allSettled(
       observations.map((observation) => observation.close()),
-    ).then(() => undefined);
+    ).then(() => this.releaseWatches());
     return this.closePromise;
   }
 }
