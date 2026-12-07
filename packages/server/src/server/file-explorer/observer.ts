@@ -34,7 +34,7 @@ interface ObservedFile {
   fallback: ReturnType<typeof setInterval> | null;
 }
 
-// Files of one folder share its watch, and a quickly reopened file reuses it.
+// Files of one folder share its watch; on macOS a quickly reopened file reuses it.
 const directoryWatches = createSharedDirectoryWatches((directory, listener) =>
   watch(directory, listener),
 );

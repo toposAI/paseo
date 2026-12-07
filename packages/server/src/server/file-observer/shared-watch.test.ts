@@ -93,3 +93,19 @@ test("a directory recreated at the same path gets a fresh watch", async () => {
   expect(opened[0].closed).toBe(true);
   watches.dispose();
 });
+
+test("a listener that resubscribes during delivery is not called again for that event", () => {
+  const watches = createSharedDirectoryWatches(open, 1_000);
+  let calls = 0;
+  const subscribe = () => {
+    const handle = watches.watch(root, () => {
+      calls += 1;
+      handle.close();
+      if (calls < 5) subscribe();
+    });
+  };
+  subscribe();
+  opened[0].emit();
+  expect(calls).toBe(1);
+  watches.dispose();
+});

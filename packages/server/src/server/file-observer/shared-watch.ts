@@ -1,8 +1,8 @@
 import { statSync } from "node:fs";
 
 /**
- * Shares one native directory watch between every user of the same path and keeps
- * it open for a short while after the last one leaves.
+ * Shares one native directory watch between users of the same path string within
+ * one instance and, on macOS, keeps it open for a while after the last one leaves.
  *
  * On macOS libuv folds every directory `fs.watch` of the process into a single
  * FSEventStream and rebuilds it (a new fseventsd client) each time a handle is
@@ -16,6 +16,8 @@ export type WatchListener = (eventType: string, filename: string | null) => void
 export interface DirectoryWatchHandle {
   close(): void;
   on(event: "error", listener: (error: Error) => void): unknown;
+  ref?(): unknown;
+  unref?(): unknown;
 }
 
 export type OpenDirectoryWatch = (path: string, listener: WatchListener) => DirectoryWatchHandle;
@@ -61,7 +63,10 @@ export function createSharedDirectoryWatches(
       lingerTimer: null,
     };
     shared.native = open(path, (eventType, filename) => {
-      for (const subscriber of shared.subscribers) subscriber.listener(eventType, filename);
+      // Snapshot: a listener may resubscribe while the event is being delivered.
+      Array.from(shared.subscribers).forEach((subscriber) =>
+        subscriber.listener(eventType, filename),
+      );
     });
     shared.native.on("error", (error) => {
       const subscribers = [...shared.subscribers];
@@ -86,6 +91,7 @@ export function createSharedDirectoryWatches(
     }
     if (existing.lingerTimer) clearTimeout(existing.lingerTimer);
     existing.lingerTimer = null;
+    existing.native?.ref?.();
     return existing;
   }
 
@@ -97,6 +103,8 @@ export function createSharedDirectoryWatches(
     }
     shared.lingerTimer = setTimeout(() => discard(path, shared), lingerMs);
     shared.lingerTimer.unref?.();
+    // An idle watch must not hold the process open either.
+    shared.native.unref?.();
   }
 
   return {
@@ -123,7 +131,8 @@ export function createSharedDirectoryWatches(
 function identify(path: string): string | null {
   try {
     const stats = statSync(path);
-    return `${stats.dev}:${stats.ino}`;
+    // Birth time tells apart a recreated directory that got the same inode.
+    return `${stats.dev}:${stats.ino}:${stats.birthtimeMs}`;
   } catch {
     return null;
   }
