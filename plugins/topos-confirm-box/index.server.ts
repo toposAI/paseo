@@ -126,6 +126,7 @@ import {
   bundleNotifications,
   keepsBoxRow,
   readVaultDecisions,
+  readVaultDecisionsAsync,
   reopenVaultDecision,
   vaultSourceEnabled,
 } from "./server/vault-decisions.js";
@@ -413,7 +414,7 @@ export default function contribute(server: PluginServerContext) {
     const sources = [...read.sources];
     // --- 判断項目の出所は Vault の判断ノートに一本化する(箱側の旧 judgment 行は隠すだけ)
     if (vaultSourceEnabled()) {
-      const vault = readVaultDecisions();
+      const vault = await readVaultDecisionsAsync();
       items = applyVaultSource(
         items,
         vault.items,
@@ -537,7 +538,13 @@ export default function contribute(server: PluginServerContext) {
                 .filter((a) => Array.isArray(a.pendingPermissions) && a.pendingPermissions.length)
                 .map((a) => [a.id, a.title, a.cwd, a.pendingPermissions]),
             );
-      return `${resolveConfirmBoxDir()}|${await fileStamp(collectSources(vaultSourceEnabled()))}|${permits}`;
+      // 指紋の列挙(Vault 含む)が固まったら、時間切れで「変わった」扱いにする。
+      // 固まった指紋を待ち続けると一覧が永久に返らなくなる(2026-12-14 の30秒打ち切り連発)。
+      const stamp = await Promise.race([
+        fileStamp(collectSources(vaultSourceEnabled())),
+        new Promise<string>((resolve) => setTimeout(() => resolve("stamp-timeout"), 3_000)),
+      ]);
+      return `${resolveConfirmBoxDir()}|${stamp}|${permits}`;
     },
     run: async () => {
       const out = await collect(listedAgents);
@@ -606,6 +613,10 @@ export default function contribute(server: PluginServerContext) {
     return got.hide;
   }
 
+  /** 前回うまく組めた一覧。組み立てが時間切れのときは古い方を出し、画面を固めない。 */
+  let lastGoodCollect: CollectResult | null = null;
+  const COLLECT_TIMEOUT_MS = 10_000;
+
   async function collectCached(ctx: {
     paseo: { agents: { list(): Promise<{ entries: { agent: PermitAgentLike }[] }> } };
   }): Promise<CollectResult> {
@@ -614,7 +625,36 @@ export default function contribute(server: PluginServerContext) {
     } catch (error) {
       listedAgents = error as Error;
     }
-    return collectStore.get(resolveConfirmBoxDir());
+    const dir = resolveConfirmBoxDir();
+    const built = Promise.race([
+      collectStore.get(dir),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), COLLECT_TIMEOUT_MS)),
+    ]);
+    const out = await built;
+    if (out) {
+      lastGoodCollect = out;
+      return out;
+    }
+    // 時間切れ(Vault のストレージが固まる等)。デーモンの30秒打ち切りまで待たせず、
+    // 前回の内容か「読めなかった」理由つきの空を返す。固まった組み立ては裏で続くが、
+    // stampedCache の単一飛行で二重には走らない。
+    if (lastGoodCollect) return lastGoodCollect;
+    return {
+      items: [],
+      sources: [
+        {
+          id: "pending",
+          label: "Vault判断ノート",
+          ok: false,
+          detail: "判断ノートを読めませんでした(応答時間が上限を超えました)",
+          count: 0,
+        },
+      ],
+      dir,
+      generatedAt: Date.now(),
+      ufcMarks: {},
+      cardMarks: {},
+    };
   }
 
   server.handle(confirmBoxListRpc, async (_input, ctx) => {
@@ -1121,7 +1161,7 @@ export default function contribute(server: PluginServerContext) {
       // Vault の判断ノートへの回答は、まずノート(正本)を answered にする。失敗したら台帳にも書かない。
       let noteNote = "";
       if (input.key.startsWith(VAULT_KEY_PREFIX)) {
-        const noteItem = readVaultDecisions().items.find((i) => i.key === input.key);
+        const noteItem = (await readVaultDecisionsAsync()).items.find((i) => i.key === input.key);
         const option = noteItem?.options.find((o) => o.id === input.chosen);
         if (input.chosen !== null && !reject && !option) {
           return { ok: false, message: `選択肢 ${input.chosen} はこの判断にありません` };
@@ -1179,7 +1219,7 @@ export default function contribute(server: PluginServerContext) {
       let prev = "";
       let subject = input.key;
       if (input.key.startsWith(VAULT_KEY_PREFIX)) {
-        const was = readVaultDecisions().decided.find((i) => i.key === input.key);
+        const was = (await readVaultDecisionsAsync()).decided.find((i) => i.key === input.key);
         if (was) subject = was.subject;
         const r = reopenVaultDecision(input.key);
         prev = r.prev;

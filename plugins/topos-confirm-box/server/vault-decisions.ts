@@ -407,6 +407,74 @@ interface NoteTally {
   waiting: number;
 }
 
+/** `readNote` の非同期版(控えは共有する)。Vault の open が固まってもイベントループを止めない。 */
+async function readNoteAsync(
+  full: string,
+  st: fs.Stats,
+  routing: RoutingContext,
+): Promise<NoteCache> {
+  const mark = `${st.size}:${st.mtimeMs}:${st.ctimeMs}:${st.ino}`;
+  const hit = noteCache.get(full);
+  if (hit && hit.stamp === mark) {
+    if (hit.routing !== routing) {
+      hit.item = parseDecisionNote(hit.text, st.mtimeMs, routing);
+      hit.routing = routing;
+    }
+    return hit;
+  }
+  const text = await fs.promises.readFile(full, "utf8");
+  noteReads += 1;
+  const next: NoteCache = {
+    stamp: mark,
+    text,
+    claimKeys: claimableKeys(text),
+    routing,
+    item: parseDecisionNote(text, st.mtimeMs, routing),
+  };
+  noteCache.set(full, next);
+  return next;
+}
+
+/** `collectNote` の非同期版。集計の規則は同一。 */
+async function collectNoteAsync(
+  tally: NoteTally,
+  dir: string,
+  name: string,
+  routing: RoutingContext,
+  heldNotes: ReadonlyMap<string, string>,
+): Promise<void> {
+  const { items, decided, skipped, seen, claimed, claimedBy } = tally;
+  const full = path.join(dir, name);
+  const st = await fs.promises.stat(full);
+  if (!st.isFile() || st.size > MAX_BYTES) {
+    skipped.push({ name, reason: "ファイルでない/大きすぎる" });
+    return;
+  }
+  const { text, claimKeys, item: cached } = await readNoteAsync(full, st, routing);
+  for (const k of claimKeys) claimed.add(k);
+  const item = copyOf(cached);
+  if (!item) return;
+  if (
+    `${(item.key ?? "").slice(VAULT_KEY_PREFIX.length)}.md` !== name ||
+    seen.has(item.key ?? "")
+  ) {
+    skipped.push({ name, reason: "id がファイル名と違う/重複" });
+    return;
+  }
+  seen.add(item.key ?? "");
+  if (item.state === "approved") {
+    decided.push(item);
+    return;
+  }
+  for (const k of claimKeys) claimedBy[k] = item.key ?? "";
+  if (/^waiting_materials$/i.test(splitFrontmatter(text)?.front.state ?? "")) {
+    tally.waiting += 1;
+    return;
+  }
+  const onHold = heldNotes.get(name.replace(/\.md$/, ""));
+  items.push(onHold ? { ...item, onHold } : item);
+}
+
 /** ノート1件を読んで集計へ入れる。読めないときは投げる(呼び手が skipped に数える)。 */
 function collectNote(
   tally: NoteTally,
@@ -471,6 +539,56 @@ export function readVaultDecisions(env: NodeJS.ProcessEnv = process.env): VaultD
     for (const name of names) {
       try {
         collectNote(tally, dir, name, routing, heldNotes);
+      } catch {
+        skipped.push({ name, reason: "読めない" });
+      }
+    }
+    decided.sort((a, b) => (b.decidedAt ?? b.ts) - (a.decidedAt ?? a.ts));
+    return {
+      items,
+      decided: decided.slice(0, DECIDED_LIMIT),
+      error: null,
+      dir,
+      skipped,
+      waiting: tally.waiting,
+      claimedKeys: [...claimed],
+      claimedBy,
+    };
+  } catch (error) {
+    return failedRead(dir, error);
+  }
+}
+
+/**
+ * 非同期版の読み取り。フォルダの列挙も各ノートの読みも `fs.promises` で行うため、
+ * Vault のストレージが固まっても(2026-12-14: `~/Documents` の open がカーネルで止まり
+ * `readdirSync` がイベントループごと固めた)他の応答を巻き込まない。失敗・固まりは
+ * 呼び手側の時間切れで劣化応答に倒せるよう、ここでは pending のまま残ることもある。
+ * 規則は同期版と同一。
+ */
+export async function readVaultDecisionsAsync(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<VaultDecisionRead> {
+  let dir = "";
+  try {
+    dir = resolveDecisionDir(env);
+    const names = (await fs.promises.readdir(dir))
+      .filter((n) => NOTE_FILE.test(n))
+      .sort()
+      .toReversed()
+      .slice(0, MAX_NOTES);
+    const routing = readRoutingContext(env);
+    const heldNotes = readHeldNotes(env);
+    const items: ConfirmBoxItem[] = [];
+    const decided: ConfirmBoxItem[] = [];
+    const skipped: { name: string; reason: string }[] = [];
+    const seen = new Set<string>();
+    const claimed = new Set<string>();
+    const claimedBy: Record<string, string> = {};
+    const tally: NoteTally = { items, decided, skipped, seen, claimed, claimedBy, waiting: 0 };
+    for (const name of names) {
+      try {
+        await collectNoteAsync(tally, dir, name, routing, heldNotes);
       } catch {
         skipped.push({ name, reason: "読めない" });
       }

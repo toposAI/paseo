@@ -16,6 +16,7 @@ import {
   parseDecisionNote,
   parseOptions,
   readVaultDecisions,
+  readVaultDecisionsAsync,
 } from "./vault-decisions.js";
 
 const NOTE = (id: string, state: string, extra = "") => `---
@@ -616,6 +617,44 @@ test("却下: コメントが空(空白だけ含む)なら拒否しノートは�
     );
   }
   assert.equal(fs.readFileSync(file, "utf8"), before);
+});
+
+test("非同期版: 同期版と同じ集計を返し、バックアップ配下も拒否する", async () => {
+  const dir = tmpDir();
+  fs.writeFileSync(path.join(dir, "j-1.md"), NOTE("j-1", "open"));
+  fs.writeFileSync(path.join(dir, "j-2.md"), NOTE("j-2", "waiting_materials"));
+  fs.writeFileSync(path.join(dir, "j-3.md"), NOTE("j-3", "answered"));
+  const env = { TOPOS_CONFIRM_BOX_DECISION_NOTE_DIR: dir };
+  const sync = readVaultDecisions(env);
+  const asy = await readVaultDecisionsAsync(env);
+  assert.equal(asy.error, null);
+  assert.deepEqual(
+    asy.items.map((i) => i.key),
+    sync.items.map((i) => i.key),
+  );
+  assert.equal(asy.waiting, sync.waiting);
+  assert.deepEqual(
+    asy.decided.map((i) => i.key),
+    sync.decided.map((i) => i.key),
+  );
+  const backup = await readVaultDecisionsAsync({
+    TOPOS_CONFIRM_BOX_DECISION_NOTE_DIR: "/Users/x/Documents/Obsidian-Git/05_Projects/ユーザー判断",
+  });
+  assert.match(backup.error ?? "", /バックアップ/);
+  assert.equal(backup.items.length, 0);
+});
+
+test("非同期版: 読めないノートが混ざっても例外なく skipped に数える", async () => {
+  const dir = tmpDir();
+  fs.writeFileSync(path.join(dir, "j-1.md"), NOTE("j-1", "open"));
+  fs.mkdirSync(path.join(dir, "j-2.md")); // 中身でない名前のもの
+  const asy = await readVaultDecisionsAsync({ TOPOS_CONFIRM_BOX_DECISION_NOTE_DIR: dir });
+  assert.equal(asy.error, null);
+  assert.deepEqual(
+    asy.items.map((i) => i.key),
+    ["vault:j-1"],
+  );
+  assert.equal(asy.skipped.length, 1);
 });
 
 test("却下: すでに答え済みのノートは上書きしない", () => {
