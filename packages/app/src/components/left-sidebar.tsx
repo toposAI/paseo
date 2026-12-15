@@ -41,6 +41,7 @@ import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { builtinSidebarNavLabelKey, type BuiltinSidebarNavId } from "@/sidebar-nav/model";
+import { arrangeBarItems } from "@/sidebar-nav/footer-bar-layout";
 import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
 import { usePanelStore } from "@/stores/panel-store";
 import { useOwnsWindowChromeCorner, WindowChromeSafeArea } from "@/utils/desktop-window";
@@ -228,7 +229,7 @@ function SidebarFooter({
   const isCompact = useIsCompactFormFactor();
   const { items: footerItems } = useSidebarNavItems("footer");
   const barRef = useRef<View | null>(null);
-  const barItems = footerItems.filter(isBarItem);
+  const barItems = arrangeBarItems(footerItems.filter(isBarPlugin), isCompact);
   const hasBarItems = barItems.length > 0;
   // The six items are 192px wide; the line has 194px for them at the default sidebar width, and
   // less once the sidebar is dragged narrower. Comparing the two lets the line show a scrollbar
@@ -271,6 +272,7 @@ function SidebarFooter({
                     bar
                     fallbackAnchorRef={barRef}
                     onBeforeNavigate={onBeforeNavigate}
+                    openSettings={handleSettings}
                   />
                 ) : null,
               )}
@@ -290,9 +292,8 @@ function SidebarFooter({
   );
 }
 
-/** Whether a footer item is drawn as an icon in the bottom bar (plugin items only). */
-function isBarItem(item: { kind: string; visible: boolean; group?: { pluginId?: string } }) {
-  if (!item.visible) return false;
+/** Whether a footer item belongs to the bottom bar (plugin items only; 並びと表示/非表示は arrangeBarItems が決める). */
+function isBarPlugin(item: { kind: string; group?: { pluginId?: string } }) {
   if (item.kind === "builtin") return false;
   return item.group?.pluginId === BAR_PLUGIN_ID;
 }
@@ -300,7 +301,7 @@ function isBarItem(item: { kind: string; visible: boolean; group?: { pluginId?: 
 function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
   const { items } = useSidebarNavItems("footer");
   const rowsRef = useRef<View | null>(null);
-  const visibleItems = items.filter((item) => item.visible && !isBarItem(item));
+  const visibleItems = items.filter((item) => item.visible && !isBarPlugin(item));
   if (visibleItems.length === 0) return null;
   return (
     <>

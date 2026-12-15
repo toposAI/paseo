@@ -66,6 +66,8 @@ interface PluginSidebarItemEntryProps {
   /** Anchors a popover opened by an item that renders no kit component. */
   fallbackAnchorRef: RefObject<View | null>;
   onBeforeNavigate?: () => void;
+  /** Opens the app Settings screen. Not in the published props type; items read it structurally. */
+  openSettings?: () => void;
 }
 
 type PluginSidebarItemHostProps = Omit<PluginSidebarItemEntryProps, "group"> & {
@@ -90,6 +92,7 @@ function PluginSidebarItemHost({
   bar,
   fallbackAnchorRef,
   onBeforeNavigate,
+  openSettings,
   theme,
 }: PluginSidebarItemHostProps & { theme: PluginTheme }) {
   const pathname = usePathname();
@@ -140,6 +143,7 @@ function PluginSidebarItemHost({
             showPopover={showPopover}
             fallbackAnchorRef={fallbackAnchorRef}
             onBeforeNavigate={onBeforeNavigate}
+            openSettings={openSettings}
           />
         </SidebarPopoverRoot>
       </PluginEnvironmentProvider>
@@ -161,6 +165,7 @@ function SidebarItemContent({
   showPopover,
   fallbackAnchorRef,
   onBeforeNavigate,
+  openSettings,
 }: {
   plugin: PluginSidebarTarget["plugin"];
   item: PluginSidebarTarget["item"];
@@ -173,6 +178,7 @@ function SidebarItemContent({
   showPopover: (content: PopoverContent | null) => void;
   fallbackAnchorRef: RefObject<View | null>;
   onBeforeNavigate?: () => void;
+  openSettings?: () => void;
 }) {
   const { anchorTo, offerAnchor, releaseAnchor, anchorToFallback } =
     useSidebarPopoverAnchor("PluginSidebarItem");
@@ -243,8 +249,9 @@ function SidebarItemContent({
         openScreen,
         openPopover,
         navigation,
+        openSettings,
       }) as PluginSidebarItemProps,
-    [currentScreen, hostProps, navigation, openPopover, openScreen],
+    [currentScreen, hostProps, navigation, openPopover, openScreen, openSettings],
   );
   const Item = item.Component;
   const Popover = popover;
