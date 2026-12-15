@@ -54,6 +54,10 @@ test("下部バーの並び: ユーザー判断 → バグ報告 → スレ一�
       ["sidebar-concepts", "構想一覧"],
       ["sidebar-projects", "共有プロジェクト"],
       ["mail", "メールUI"],
+      // PC 幅専用の項目(出し分け・並びはホスト sidebar-nav/footer-bar-layout.ts)。iPhone 幅の既定順は変えない。
+      ["notifications", "通知"],
+      ["instructions", "指示一覧"],
+      ["menu", "メニュー(設定・構想ノート)"],
     ],
   );
 });

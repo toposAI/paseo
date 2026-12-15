@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
-import { Linking, Text, View, type LayoutChangeEvent } from "react-native";
+import { Linking, Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import {
   getPaseoClient,
   useHosts,
   useRpc,
   type PluginButtonContentProps,
   type PluginButtonRegistration,
+  type PluginPopoverProps,
   type PluginClientContext,
   type PluginScreenProps,
   type PluginSidebarItemProps,
@@ -316,6 +317,99 @@ function SidebarWithHeaderButton({
   );
 }
 
+/** PC 幅の下部バー「通知」: 確認箱の通知タブを開く(2026-11-12 ユーザー指示)。 */
+function NotificationsLink({ currentScreen, openScreen }: PluginSidebarItemProps) {
+  const open = useCallback(
+    () => openScreen({ screenId: SCREEN_ID, params: { tab: "notify" } }),
+    [openScreen],
+  );
+  return (
+    <SidebarRow
+      icon="Bell"
+      label={footerTitle("notifications")}
+      active={currentScreen?.screenId === SCREEN_ID && currentScreen.params.tab === "notify"}
+      onPress={open}
+    />
+  );
+}
+
+/** 窓口Bのワークスペース id(見つけたら覚える。下部バー「指示一覧」が押された時に使う)。 */
+let windowBWorkspaceId: string | null = null;
+
+/** PC 幅の下部バー「指示一覧」: 窓口Bの指示一覧パネルを開く(ヘッダボタンと同じ入口)。 */
+function InstructionsLink() {
+  const hosts = useHosts();
+  const toast = useToast();
+  const open = useCallback(() => {
+    const c = client;
+    if (!c) return;
+    const fail = () => toast.error("指示一覧を開けませんでした(窓口Bのスレが見つかりません)");
+    const go = (id: string) => openWindowBFor(c, id, fail);
+    if (windowBWorkspaceId) {
+      go(windowBWorkspaceId);
+      return;
+    }
+    void findWindowBWorkspace(hosts).then((id) => {
+      if (!id) return fail();
+      windowBWorkspaceId = id;
+      return go(id);
+    });
+  }, [hosts, toast]);
+  return <SidebarRow icon="ListChecks" label={footerTitle("instructions")} onPress={open} />;
+}
+
+const menuRowStyle = { paddingVertical: 10, paddingHorizontal: 16 } as const;
+
+/** 三点リーダの中身。設定はホストが渡す `openSettings`(型に無い追加 prop)で開く。 */
+function MenuContent({
+  theme,
+  close,
+  openSettings,
+}: PluginPopoverProps & { openSettings?: () => void }) {
+  const pressSettings = useCallback(() => {
+    close();
+    openSettings?.();
+  }, [close, openSettings]);
+  const pressConcepts = useCallback(() => {
+    close();
+    setSidebarMode("concepts");
+  }, [close]);
+  const textStyle = useMemo(
+    () => ({ color: theme.colors.foreground, fontSize: 14 }),
+    [theme.colors.foreground],
+  );
+  return (
+    <View testID="topos-footer-menu">
+      <Pressable
+        style={menuRowStyle}
+        onPress={pressSettings}
+        accessibilityRole="button"
+        testID="topos-footer-menu-settings"
+      >
+        <Text style={textStyle}>設定</Text>
+      </Pressable>
+      <Pressable
+        style={menuRowStyle}
+        onPress={pressConcepts}
+        accessibilityRole="button"
+        testID="topos-footer-menu-concepts"
+      >
+        <Text style={textStyle}>構想ノート</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+/** PC 幅の下部バー右端の三点リーダ。設定と構想ノートを入れたメニューを開く。 */
+function FooterMenu(props: PluginSidebarItemProps) {
+  const { openPopover } = props;
+  const openSettings = (props as { openSettings?: () => void }).openSettings;
+  const press = useCallback(() => {
+    openPopover((popoverProps) => <MenuContent {...popoverProps} openSettings={openSettings} />);
+  }, [openPopover, openSettings]);
+  return <SidebarRow icon="Ellipsis" label={footerTitle("menu")} onPress={press} />;
+}
+
 /**
  * ヘッダボタンの登録簿。ワークスペースは後から増えるので、一定間隔で列挙し直す
  * (`tick` を効果の依存に入れて再実行させる。`registered` は Map なので、古い参照でも中身は最新)。
@@ -484,6 +578,9 @@ const FOOTER_COMPONENTS: Record<FooterTabId, (props: PluginSidebarItemProps) => 
   "sidebar-concepts": FooterConcepts,
   "sidebar-projects": FooterProjects,
   mail: MailLink,
+  notifications: NotificationsLink,
+  instructions: InstructionsLink,
+  menu: FooterMenu,
 };
 
 // ---------------------------------------------------------------- ぼくの指示(窓口Bの右側)
@@ -579,6 +676,7 @@ async function refreshWindowBWorkspace(hosts: ReturnType<typeof useHosts>): Prom
  */
 async function showWindowBButtonsIn(hosts: ReturnType<typeof useHosts>): Promise<void> {
   const found = await findWindowBWorkspace(hosts);
+  if (found) windowBWorkspaceId = found;
   if (!found || !client) return;
   addWindowBHeaderButton(client, found);
   windowBHeaderButtons.get(found)?.update({ visible: true });
@@ -626,8 +724,11 @@ export default function contribute(ctx: PluginClientContext) {
   ctx.addScreen({ id: NOTE_VIEW_SCREEN_ID, title: "構想ノート", Component: ConceptNoteScreen });
   ctx.addScreen({ id: SCREEN_ID, title: "確認箱", Component: Screen });
   ctx.addScreen({ id: BOX_TAB_SCREEN_ID, title: "確認箱", Component: BoxTabScreen });
-  // 並びは `FOOTER_TABS`(SSOT)の順で登録する。PC も iPhone も同じ5項目を出す。
+  // 並びは `FOOTER_TABS`(SSOT)の順で登録する。幅ごとの出し分けと PC の固定順はホスト側
+  // (`sidebar-nav/footer-bar-layout.ts`)が決める。メールUIと共有プロジェクトは Topos で使うため
+  // Paseo の下部バーへは登録しない(2026-12-15 ユーザー決定。中身の部品と画面は残す)。
   for (const tab of FOOTER_TABS) {
+    if (tab.id === "mail" || tab.id === "sidebar-projects") continue;
     ctx.addSidebarFooterItem({
       id: tab.id,
       title: tab.title,

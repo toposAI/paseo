@@ -1,8 +1,14 @@
 /**
- * サイドバー下部バーの項目と、確認箱の中のタブの出し分け(2026-10-24 ユーザー指示・第3版)。
+ * サイドバー下部バーの項目と、確認箱の中のタブの出し分け。
  *
- * 下部バーは PC 幅も iPhone 幅も**同じ並び**にする:
- *   ユーザー判断 → バグ報告 → スレ一覧 → 構想一覧 → 共有プロジェクト → メールUI
+ * 並びは幅で出し分ける(2026-11-12 ユーザー指示・2026-12-15 再決定):
+ *   PC幅   : スレ一覧 → ユーザー判断 → 通知 → 指示一覧 → バグ報告 → 三点リーダ(設定・構想ノート)
+ *   iPhone幅: ユーザー判断 → バグ報告 → スレ一覧 → 構想一覧
+ * 並びと出し分けの正本はホスト `packages/app/src/sidebar-nav/footer-bar-layout.ts`
+ * (`arrangeBarItems`)。ここは項目と表示名だけを持つ(登録順が iPhone 幅の既定順になる)。
+ * メールUI・共有プロジェクトは Topos で使うため Paseo の下部バーへは登録しない
+ * (2026-12-15 ユーザー決定。中身のコードとデータは残すので、ここにも項目として残す)。
+ *
  * 「ユーザー判断」は確認箱の中から出して下部バーに並べる。確認箱そのものは
  * 下部バーの「バグ報告」から開く(中では バグ報告・通知・優先順位 の3枚タブ)。
  *
@@ -12,6 +18,7 @@
  *
  * 並びはホストが `addSidebarFooterItem` の**登録順**で決める(`sidebarFooterItems` の保存設定が
  * 空のときの既定)。保存設定が入っている場合はホストの設定が優先される(プラグインからは触らない)。
+ * ただし PC 幅はホストが固定順で出すため、保存設定に左右されない。
  */
 
 /** 本プラグインの footer 項目。並びは登録順(= 保存設定が空のときの既定順)。 */
@@ -22,6 +29,12 @@ export const FOOTER_TABS = [
   { id: "sidebar-concepts", title: "構想一覧" },
   { id: "sidebar-projects", title: "共有プロジェクト" },
   { id: "mail", title: "メールUI" },
+  // 2026-11-12 PC 幅だけの下部バー(左から スレ一覧・確認箱・通知・指示一覧・バグ報告・三点リーダ)。
+  // 並び・出し分けはホスト `sidebar-nav/footer-bar-layout.ts` が決める(iPhone 幅には出さない)ので、
+  // iPhone 幅の既定順(上の6項目の登録順)を変えないよう、登録は末尾に足す。
+  { id: "notifications", title: "通知" },
+  { id: "instructions", title: "指示一覧" },
+  { id: "menu", title: "メニュー(設定・構想ノート)" },
 ] as const;
 
 export type FooterTabId = (typeof FOOTER_TABS)[number]["id"];
@@ -115,8 +128,8 @@ export const WIDE_MIN_HEIGHT = 480;
 /**
  * 描画先が PC 幅か(一覧とチャットを横に並べるか)。高さが取れない呼び出しでは幅だけで判定する。
  * `compact` はホストの `layout.compact`(幅<720)。
- * 下部バーと確認箱のタブは幅で出し分けない(第2版で PC と iPhone を同じ並びにした)ので、
- * この判定は**画面の並べ方にだけ**使う。
+ * 下部バーの出し分けはホスト `arrangeBarItems` が決め(上の冒頭参照)、確認箱のタブは幅で出し分け
+ * ない(PC も iPhone も同じ3枚)。この判定は**画面の並べ方にだけ**使う。
  */
 export function isWideLayout(width: number, height: number | undefined, compact = false): boolean {
   if (compact) return false;
