@@ -1137,6 +1137,18 @@ export const spawnProviderShowRpc = defineRpc({
     line: z.string(),
     /** 2行目(依頼の種類によっては別の先で立つとき)。 */
     ui_line: z.string().nullable(),
+    /** 2グループ行目(「出口レビュー+日時点検: …」)。無ければ null。 */
+    review_line: z.string().nullable(),
+    /** 日時点検を切り替える候補(出口レビューは安全網で Opus 固定のため候補にしない)。 */
+    review_candidates: z.array(
+      z.object({
+        name: z.string(),
+        label: z.string(),
+        detail: z.string(),
+        current: z.boolean(),
+        option_text: z.string(),
+      }),
+    ),
     candidates: z.array(
       z.object({
         name: z.string(),
@@ -1150,6 +1162,42 @@ export const spawnProviderShowRpc = defineRpc({
     ),
     /** 走行中の子スレが実際に何で立っているか(文は python が作る)。mismatch は設定と違う先の本数。 */
     running: z.object({ line: z.string(), mismatch: z.number().int() }).optional(),
+    /** 子スレ全体停止・Qwen4(8897)の死活の行(文は python が作る)。alert が真なら赤字で目立たせる。 */
+    status: z.object({ line: z.string(), alert: z.boolean() }).optional(),
+    /** 出口レビューが一括処理(Batch)か定額(サブスク)かの行(文は python が作る)。 */
+    review_billing_line: z.string().optional(),
+    /** 日時点検が一括処理(Batch)か定額(サブスク)かの行(文は python が作る)。 */
+    daily_billing_line: z.string().optional(),
+    /** 出口レビューがいま Batch かサブスクか(切替候補の ✓ 用)。読めなければ欠落。 */
+    review_billing_current: z.enum(["batch", "subscription"]).nullable().optional(),
+    /** 日時点検がいま Batch かサブスクか。読めなければ欠落。 */
+    daily_billing_current: z.enum(["batch", "subscription"]).nullable().optional(),
+    /** 出口レビューの課金切替の候補(server が作る)。Batch は従量(metered=true)で画面が2度押しで確かめる。 */
+    review_billing_candidates: z
+      .array(
+        z.object({
+          name: z.string(),
+          label: z.string(),
+          detail: z.string(),
+          metered: z.boolean(),
+          current: z.boolean(),
+          option_text: z.string(),
+        }),
+      )
+      .optional(),
+    /** 日時点検の課金切替の候補(server が作る)。 */
+    daily_billing_candidates: z
+      .array(
+        z.object({
+          name: z.string(),
+          label: z.string(),
+          detail: z.string(),
+          metered: z.boolean(),
+          current: z.boolean(),
+          option_text: z.string(),
+        }),
+      )
+      .optional(),
     /** 読めなかった理由。 */
     error: z.string().optional(),
   }),
@@ -1176,6 +1224,25 @@ export const spawnProviderSetRpc = defineRpc({
   }),
 });
 
+/** 日時点検の担当だけを切り替える。出口レビュー(安全網ロール)は変えない。 */
+export const spawnProviderReviewSetRpc = defineRpc({
+  name: "topos.spawn-provider.review-set",
+  input: z.object({
+    name: z.string().min(1).max(64),
+  }),
+  output: spawnProviderSetRpc.output,
+});
+
+/** 出口レビュー/日時点検を Batch(一括処理)かサブスク(定額)かへ切り替える(正本は credit_floor.json)。 */
+export const spawnProviderBillingSetRpc = defineRpc({
+  name: "topos.spawn-provider.billing-set",
+  input: z.object({
+    target: z.enum(["review", "daily"]),
+    name: z.enum(["batch", "subscription"]),
+  }),
+  output: spawnProviderSetRpc.output,
+});
+
 export interface SpawnProviderNowOut {
   candidate?: string | null;
   provider?: string | null;
@@ -1190,3 +1257,5 @@ export type SpawnProviderCandidateOut = z.infer<
 >["candidates"][number];
 export type SpawnProviderShowOut = z.infer<typeof spawnProviderShowRpc.output>;
 export type SpawnProviderSetOut = z.infer<typeof spawnProviderSetRpc.output>;
+export type SpawnProviderReviewSetOut = z.infer<typeof spawnProviderReviewSetRpc.output>;
+export type SpawnProviderBillingSetOut = z.infer<typeof spawnProviderBillingSetRpc.output>;

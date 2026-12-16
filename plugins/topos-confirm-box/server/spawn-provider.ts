@@ -19,8 +19,12 @@ import type {
   SpawnProviderShowOut,
 } from "../shared/contract.js";
 import {
+  spawnProviderBillingCandidates,
+  spawnProviderGroupLine,
   spawnProviderLine,
   spawnProviderOptionText,
+  spawnProviderReviewCandidates,
+  spawnProviderReviewLine,
   spawnProviderUiLine,
 } from "../shared/spawn-provider.js";
 
@@ -62,6 +66,9 @@ function run(args: string[], env: NodeJS.ProcessEnv): Promise<{ stdout: string; 
       [script, ...args],
       {
         cwd: path.dirname(script),
+        // 解決に使った env を子へそのまま渡す(継承だけだと、差し替え用の CHILD_* / TOPOS_STATE_DIR 等が
+        // サーバ側の解決と子が見ている環境で食い違う。PATH 等は継承側で補う)。
+        env: { ...process.env, ...env },
         timeout: CLI_TIMEOUT_MS,
         maxBuffer: 4 * 1024 * 1024,
         killSignal: "SIGKILL",
@@ -91,6 +98,8 @@ function run(args: string[], env: NodeJS.ProcessEnv): Promise<{ stdout: string; 
 interface RawShow {
   ok?: boolean;
   provider_line?: string;
+  subagent_line?: string | null;
+  review_line?: string | null;
   now?: SpawnProviderNowOut | null;
   ui_line?: string | null;
   candidates?: {
@@ -100,12 +109,63 @@ interface RawShow {
     billing?: string | null;
     current?: boolean;
   }[];
+  review_candidates?: {
+    name?: string;
+    label?: string;
+    detail?: string;
+    current?: boolean;
+  }[];
   running?: { line?: string; mismatch?: number };
+  status?: { line?: string; alert?: boolean };
+  review_billing_line?: string;
+  daily_billing_line?: string;
+  review_billing_current?: string | null;
+  daily_billing_current?: string | null;
   error?: string;
 }
 
 function unreadable(error: string): SpawnProviderShowOut {
-  return { ok: false, line: "子スレ: 読めない", ui_line: null, candidates: [], error };
+  return {
+    ok: false,
+    line: "子スレ: 読めない",
+    review_line: null,
+    ui_line: null,
+    candidates: [],
+    review_candidates: [],
+    error,
+  };
+}
+
+/** 出口レビュー・日時点検の Batch/サブスクの欄(読めない欄は出さない)。 */
+function billingFields(raw: RawShow): Partial<SpawnProviderShowOut> {
+  return {
+    ...(raw.review_billing_line ? { review_billing_line: raw.review_billing_line } : {}),
+    ...(raw.daily_billing_line ? { daily_billing_line: raw.daily_billing_line } : {}),
+    ...(raw.review_billing_current === "batch" || raw.review_billing_current === "subscription"
+      ? { review_billing_current: raw.review_billing_current }
+      : {}),
+    ...(raw.daily_billing_current === "batch" || raw.daily_billing_current === "subscription"
+      ? { daily_billing_current: raw.daily_billing_current }
+      : {}),
+    ...(raw.review_billing_current !== undefined
+      ? {
+          review_billing_candidates: spawnProviderBillingCandidates(
+            raw.review_billing_current === "batch" || raw.review_billing_current === "subscription"
+              ? raw.review_billing_current
+              : null,
+          ),
+        }
+      : {}),
+    ...(raw.daily_billing_current !== undefined
+      ? {
+          daily_billing_candidates: spawnProviderBillingCandidates(
+            raw.daily_billing_current === "batch" || raw.daily_billing_current === "subscription"
+              ? raw.daily_billing_current
+              : null,
+          ),
+        }
+      : {}),
+  };
 }
 
 /** Python の生の JSON を、画面がそのまま描ける形へ。 */
@@ -123,12 +183,21 @@ export function decorateShow(raw: RawShow): SpawnProviderShowOut {
   });
   return {
     ok: Boolean(raw.ok),
-    line: spawnProviderLine(raw.provider_line ?? "", raw.now ?? null),
+    line: spawnProviderGroupLine(
+      spawnProviderLine(raw.provider_line ?? "", raw.now ?? null),
+      raw.subagent_line ?? null,
+    ),
+    review_line: spawnProviderReviewLine(raw.review_line ?? null),
+    review_candidates: spawnProviderReviewCandidates(raw.review_candidates),
     ui_line: spawnProviderUiLine(raw.ui_line ?? null),
     candidates,
     ...(raw.running?.line
       ? { running: { line: raw.running.line, mismatch: raw.running.mismatch ?? 0 } }
       : {}),
+    ...(raw.status?.line
+      ? { status: { line: raw.status.line, alert: raw.status.alert === true } }
+      : {}),
+    ...billingFields(raw),
     ...(raw.error ? { error: raw.error } : {}),
   };
 }
@@ -163,7 +232,9 @@ function setMessage(
 }
 
 export function resolveSpawnProviderSetter(
-  read: SpawnProviderReader,
+  // キャッシュ付き読み取り(cachedSpawnProviderReader)は forget を持つ。set の直後に捨てないと、
+  // 切り替え前の姿をキャッシュから返して画面が古い起動先を出し続ける(食い違い)。
+  read: SpawnProviderReader & { forget?: () => void },
   env: NodeJS.ProcessEnv = process.env,
 ): SpawnProviderSetter {
   return async (input) => {
@@ -179,14 +250,88 @@ export function resolveSpawnProviderSetter(
       }>(stdout);
       // 終了コードも見る(3=書いたが、実際に立つ先と食い違う)。ok:true でも通さない。
       const ok = Boolean(raw.ok) && code === 0;
+      // 切り替えた後は必ず読み直した姿を返す。キャッシュはここで捨てる
+      // (呼び出し側の forget では遅く、返り値の show が切り替え前の姿になる)。
+      read.forget?.();
+      const show = await read();
       return {
         ok,
         code,
         tone: ok ? "ok" : "error",
         message: setMessage(ok, code, raw),
         ...(raw.needs_confirm ? { needs_confirm: true } : {}),
-        // 切り替えた後は必ず読み直した姿を返す(キャッシュは捨ててある)。
-        show: await read(),
+        show,
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        code: 2,
+        tone: "error",
+        message: `切り替えできず: ${e instanceof Error ? e.message : String(e)}`,
+      };
+    }
+  };
+}
+
+export type SpawnProviderReviewSetter = (input: { name: string }) => Promise<SpawnProviderSetOut>;
+
+/** 日時点検のモデルだけを切り替える(python `review-set`)。出口レビュー(安全網)は候補に無い。 */
+export function resolveSpawnProviderReviewSetter(
+  read: SpawnProviderReader & { forget?: () => void },
+  env: NodeJS.ProcessEnv = process.env,
+): SpawnProviderReviewSetter {
+  return async (input) => {
+    try {
+      const { stdout, code } = await run(["review-set", input.name, "--commit", "--json"], env);
+      const raw = parseJsonLine<{ ok?: boolean; error?: string }>(stdout);
+      const ok = Boolean(raw.ok) && code === 0;
+      read.forget?.();
+      const show = await read();
+      const current = show.review_candidates.find((c) => c.current);
+      return {
+        ok,
+        code,
+        tone: ok ? "ok" : "error",
+        message: ok
+          ? `日時点検: ${current?.label ?? input.name}`
+          : `切り替えできず: ${raw.error || "理由不明"}`,
+        show,
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        code: 2,
+        tone: "error",
+        message: `切り替えできず: ${e instanceof Error ? e.message : String(e)}`,
+      };
+    }
+  };
+}
+
+export type SpawnProviderBillingSetter = (input: {
+  target: "review" | "daily";
+  name: "batch" | "subscription";
+}) => Promise<SpawnProviderSetOut>;
+
+/** 出口レビュー/日時点検を Batch かサブスクかへ切り替える(python `billing-set`)。 */
+export function resolveSpawnProviderBillingSetter(
+  read: SpawnProviderReader & { forget?: () => void },
+  env: NodeJS.ProcessEnv = process.env,
+): SpawnProviderBillingSetter {
+  return async (input) => {
+    try {
+      const { stdout, code } = await run(["billing-set", input.target, input.name, "--json"], env);
+      const raw = parseJsonLine<{ ok?: boolean; error?: string }>(stdout);
+      const ok = Boolean(raw.ok) && code === 0;
+      read.forget?.();
+      const show = await read();
+      const line = input.target === "review" ? show.review_billing_line : show.daily_billing_line;
+      return {
+        ok,
+        code,
+        tone: ok ? "ok" : "error",
+        message: ok ? (line ?? "切り替えた") : `切り替えできず: ${raw.error || "理由不明"}`,
+        show,
       };
     } catch (e) {
       return {

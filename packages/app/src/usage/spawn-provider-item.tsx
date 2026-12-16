@@ -16,6 +16,8 @@ import {
   View,
   type LayoutChangeEvent,
   type PressableStateCallbackType,
+  type StyleProp,
+  type TextStyle,
 } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useInstalledPlugins } from "@/plugins/registry";
@@ -43,24 +45,44 @@ const ARMED_MS = 10_000;
  */
 const SHOW_RPC = "topos.spawn-provider.show";
 const SET_RPC = "topos.spawn-provider.set";
+const REVIEW_SET_RPC = "topos.spawn-provider.review-set";
+const BILLING_SET_RPC = "topos.spawn-provider.billing-set";
 
 type Invoke = (method: string, input: unknown) => Promise<unknown>;
 
-interface Candidate {
+interface OptionRow {
   name: string;
   label: string;
   detail: string;
-  metered: boolean;
   current: boolean;
   option_text: string;
 }
 
+interface Candidate extends OptionRow {
+  metered: boolean;
+}
+
+/** 日時点検の候補は従量の別が無く、サーバも metered を返さない。 */
+type ReviewCandidate = OptionRow;
+
+/** 課金切替の候補。Batch は従量のため metered=true(2度押しで確かめる)。 */
+type BillingCandidate = OptionRow & { metered: boolean };
+
 interface SpawnProviderShow {
   ok: boolean;
   line: string;
+  review_line: string | null;
+  review_candidates?: ReviewCandidate[];
   ui_line: string | null;
   candidates: Candidate[];
   running?: { line: string; mismatch: number };
+  status?: { line: string; alert: boolean };
+  review_billing_line?: string;
+  daily_billing_line?: string;
+  review_billing_current?: "batch" | "subscription" | null;
+  daily_billing_current?: "batch" | "subscription" | null;
+  review_billing_candidates?: BillingCandidate[];
+  daily_billing_candidates?: BillingCandidate[];
   error?: string;
 }
 
@@ -162,6 +184,70 @@ export function SpawnProviderItem() {
     [invoke, busy, armed, apply],
   );
 
+  const chooseReview = useCallback(
+    async (row: ReviewCandidate) => {
+      if (!invoke || busy) return;
+      setBusy(true);
+      try {
+        const res = (await invoke(REVIEW_SET_RPC, { name: row.name })) as SpawnProviderSet;
+        generationRef.current += 1;
+        setGeneration(generationRef.current);
+        if (res.show) apply(res.show);
+        setNotice(res);
+        setOpen(false);
+      } catch (e) {
+        setNotice({
+          ok: false,
+          code: 2,
+          tone: "error",
+          message: `切り替えできず: ${e instanceof Error ? e.message : String(e)}`,
+        });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [invoke, busy, apply],
+  );
+
+  const chooseBilling = useCallback(
+    async (target: "review" | "daily", row: BillingCandidate) => {
+      if (!invoke || busy) return;
+      // Batch は従量のため、同じ候補を10秒以内に続けて押したときだけ切り替える(起動先の切替と同じ armed 方式)。
+      const armKey = `billing:${target}:${row.name}`;
+      const confirmed = armed !== null && armed.name === armKey && Date.now() - armed.at < ARMED_MS;
+      if (row.metered && !confirmed) {
+        setArmed({ name: armKey, at: Date.now() });
+        setNotice({
+          ok: false,
+          code: 2,
+          tone: "ok",
+          message: `${row.label} は従量課金です。もう一度押すと切り替えます`,
+        });
+        return;
+      }
+      setBusy(true);
+      try {
+        const res = (await invoke(BILLING_SET_RPC, { target, name: row.name })) as SpawnProviderSet;
+        generationRef.current += 1;
+        setGeneration(generationRef.current);
+        if (res.show) apply(res.show);
+        setNotice(res);
+        setOpen(false);
+      } catch (e) {
+        setNotice({
+          ok: false,
+          code: 2,
+          tone: "error",
+          message: `切り替えできず: ${e instanceof Error ? e.message : String(e)}`,
+        });
+      } finally {
+        setArmed(null);
+        setBusy(false);
+      }
+    },
+    [invoke, busy, armed, apply],
+  );
+
   if (!plugin) return null;
   const status = spawnReadStatus(readState);
   const show = status === "ready" ? readState.value : null;
@@ -170,9 +256,74 @@ export function SpawnProviderItem() {
   return (
     <View style={styles.container} testID="sidebar-spawn-provider">
       <Trigger show={show} status={status} open={open} onPress={toggleOpen} />
-      {open ? <Options rows={candidates} status={status} busy={busy} onChoose={choose} /> : null}
+      {open ? (
+        <Options
+          rows={candidates}
+          reviewRows={show?.review_candidates ?? []}
+          status={status}
+          busy={busy}
+          onChoose={choose}
+          onChooseReview={chooseReview}
+          reviewBillingRows={show?.review_billing_candidates ?? []}
+          dailyBillingRows={show?.daily_billing_candidates ?? []}
+          onChooseBilling={chooseBilling}
+        />
+      ) : null}
       {notice ? <Notice notice={notice} /> : null}
     </View>
+  );
+}
+
+function triggerLabel(line: string, show: SpawnProviderShow | null): string {
+  return [
+    line,
+    show?.review_line,
+    show?.review_billing_line,
+    show?.daily_billing_line,
+    show?.running?.line,
+    show?.status?.line,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+// 課金の行・停止状態の行・走行中の内訳(止まっている/食い違うときは赤字)。
+function ExtraLines({ show, uiStyle }: { show: SpawnProviderShow; uiStyle: StyleProp<TextStyle> }) {
+  const {
+    running,
+    status,
+    review_billing_line: reviewBilling,
+    daily_billing_line: dailyBilling,
+  } = show;
+  const statusStyle = useMemo(
+    () => [styles.text, status?.alert && styles.mismatch],
+    [status?.alert],
+  );
+  const mismatched = (running?.mismatch ?? 0) > 0;
+  const runningStyle = useMemo(() => [styles.text, mismatched && styles.mismatch], [mismatched]);
+  return (
+    <>
+      {reviewBilling ? (
+        <Text numberOfLines={1} style={uiStyle} testID="sidebar-spawn-provider-review-billing">
+          {reviewBilling}
+        </Text>
+      ) : null}
+      {dailyBilling ? (
+        <Text numberOfLines={1} style={uiStyle} testID="sidebar-spawn-provider-daily-billing">
+          {dailyBilling}
+        </Text>
+      ) : null}
+      {status ? (
+        <Text numberOfLines={2} style={statusStyle} testID="sidebar-spawn-provider-status">
+          {status.line}
+        </Text>
+      ) : null}
+      {running ? (
+        <Text numberOfLines={4} style={runningStyle} testID="sidebar-spawn-provider-running">
+          {running.line}
+        </Text>
+      ) : null}
+    </>
   );
 }
 
@@ -206,17 +357,15 @@ function Trigger({
     [heldStyle],
   );
   const uiLine = show?.ui_line ?? null;
-  const running = show?.running ?? null;
+  const reviewLine = show?.review_line ?? null;
   const state = useMemo(() => ({ expanded: open }), [open]);
   const lineStyle = useMemo(() => [styles.text, unreadable && styles.unreadable], [unreadable]);
   const uiStyle = useMemo(() => [styles.text, styles.uiText], []);
-  const mismatched = (running?.mismatch ?? 0) > 0;
-  const runningStyle = useMemo(() => [styles.text, mismatched && styles.mismatch], [mismatched]);
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={running ? `${line} ${running.line}` : line}
+      accessibilityLabel={triggerLabel(line, show)}
       accessibilityState={state}
       style={pressableStyle}
       onLayout={keepHeight}
@@ -225,38 +374,110 @@ function Trigger({
       <Text numberOfLines={2} style={lineStyle}>
         {line}
       </Text>
+      {reviewLine ? (
+        <Text numberOfLines={1} style={uiStyle}>
+          {reviewLine}
+        </Text>
+      ) : null}
       {uiLine ? (
         <Text numberOfLines={1} style={uiStyle}>
           {uiLine}
         </Text>
       ) : null}
-      {running ? (
-        <Text numberOfLines={4} style={runningStyle} testID="sidebar-spawn-provider-running">
-          {running.line}
-        </Text>
-      ) : null}
+      {show ? <ExtraLines show={show} uiStyle={uiStyle} /> : null}
     </Pressable>
   );
 }
 
 function Options({
   rows,
+  reviewRows,
+  reviewBillingRows,
+  dailyBillingRows,
   status,
   busy,
   onChoose,
+  onChooseReview,
+  onChooseBilling,
 }: {
   rows: Candidate[];
+  reviewRows: ReviewCandidate[];
+  reviewBillingRows: BillingCandidate[];
+  dailyBillingRows: BillingCandidate[];
   status: SpawnReadStatus;
   busy: boolean;
   onChoose: (row: Candidate) => void;
+  onChooseReview: (row: ReviewCandidate) => void;
+  onChooseBilling: (target: "review" | "daily", row: BillingCandidate) => void;
 }) {
+  const chooseMain = useCallback((r: OptionRow) => onChoose(r as Candidate), [onChoose]);
+  const chooseReviewBilling = useCallback(
+    (r: OptionRow) => onChooseBilling("review", r as BillingCandidate),
+    [onChooseBilling],
+  );
+  const chooseDailyBilling = useCallback(
+    (r: OptionRow) => onChooseBilling("daily", r as BillingCandidate),
+    [onChooseBilling],
+  );
   return (
     <View style={styles.options} testID="sidebar-spawn-provider-options">
       {rows.length === 0 ? (
         <Text style={styles.optionText}>{EMPTY_OPTIONS_TEXT[status]}</Text>
       ) : (
-        rows.map((row) => <Option key={row.name} row={row} busy={busy} onChoose={onChoose} />)
+        rows.map((row) => <Option key={row.name} row={row} busy={busy} onChoose={chooseMain} />)
       )}
+      {reviewRows.length > 0 ? (
+        <>
+          <Text style={styles.section} testID="sidebar-spawn-provider-review-heading">
+            日時点検(出口レビューはOpus固定)
+          </Text>
+          {reviewRows.map((row) => (
+            <Option
+              key={row.name}
+              row={row}
+              busy={busy}
+              onChoose={onChooseReview}
+              testIDPrefix="sidebar-spawn-provider-review-option"
+            />
+          ))}
+        </>
+      ) : null}
+      {reviewBillingRows.length > 0 || dailyBillingRows.length > 0 ? (
+        <>
+          {reviewBillingRows.length > 0 ? (
+            <>
+              <Text style={styles.section} testID="sidebar-spawn-provider-review-billing-heading">
+                出口レビュー(Batch/サブスク)
+              </Text>
+              {reviewBillingRows.map((row) => (
+                <Option
+                  key={row.name}
+                  row={row}
+                  busy={busy}
+                  onChoose={chooseReviewBilling}
+                  testIDPrefix="sidebar-spawn-provider-review-billing-option"
+                />
+              ))}
+            </>
+          ) : null}
+          {dailyBillingRows.length > 0 ? (
+            <>
+              <Text style={styles.section} testID="sidebar-spawn-provider-daily-billing-heading">
+                日時点検(Batch/サブスク)
+              </Text>
+              {dailyBillingRows.map((row) => (
+                <Option
+                  key={row.name}
+                  row={row}
+                  busy={busy}
+                  onChoose={chooseDailyBilling}
+                  testIDPrefix="sidebar-spawn-provider-daily-billing-option"
+                />
+              ))}
+            </>
+          ) : null}
+        </>
+      ) : null}
     </View>
   );
 }
@@ -271,10 +492,12 @@ function Option({
   row,
   busy,
   onChoose,
+  testIDPrefix = "sidebar-spawn-provider-option",
 }: {
-  row: Candidate;
+  row: OptionRow;
   busy: boolean;
-  onChoose: (row: Candidate) => void;
+  onChoose: (row: OptionRow) => void;
+  testIDPrefix?: string;
 }) {
   const { current } = row;
   const press = useCallback(() => onChoose(row), [onChoose, row]);
@@ -288,7 +511,7 @@ function Option({
       accessibilityRole="button"
       accessibilityState={state}
       style={style}
-      testID={`sidebar-spawn-provider-option-${row.name}`}
+      testID={`${testIDPrefix}-${row.name}`}
     >
       <Text numberOfLines={3} style={textStyle}>
         {row.option_text}
@@ -367,6 +590,13 @@ const styles = StyleSheet.create((theme) => ({
   optionText: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
+  },
+  section: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+    fontWeight: "600",
+    paddingHorizontal: theme.spacing[1],
+    paddingTop: theme.spacing[2],
   },
   current: {
     color: theme.colors.foreground,

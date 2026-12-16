@@ -54,6 +54,8 @@ import {
   walltalkRetiredRpc,
   windowBInstructionsRpc,
   spawnProviderShowRpc,
+  spawnProviderBillingSetRpc,
+  spawnProviderReviewSetRpc,
   spawnProviderSetRpc,
   REJECT_CHOICE,
 } from "./shared/contract.js";
@@ -141,7 +143,9 @@ import { collectSources } from "./server/stamp-sources.js";
 import { compactInstructionJobs } from "./shared/windowb-compact.js";
 import {
   cachedSpawnProviderReader,
+  resolveSpawnProviderBillingSetter,
   resolveSpawnProviderReader,
+  resolveSpawnProviderReviewSetter,
   resolveSpawnProviderSetter,
 } from "./server/spawn-provider.js";
 import { isRetiredWalltalk } from "./server/walltalk-retired.js";
@@ -1005,6 +1009,18 @@ export default function contribute(server: PluginServerContext) {
   server.handle(spawnProviderShowRpc, async () => spawnProviderReader());
   server.handle(spawnProviderSetRpc, async (input) => {
     const result = await spawnProviderSetter(input);
+    spawnProviderReader.forget();
+    return result;
+  });
+  const spawnProviderReviewSetter = resolveSpawnProviderReviewSetter(spawnProviderReader);
+  server.handle(spawnProviderReviewSetRpc, async (input) => {
+    const result = await spawnProviderReviewSetter(input);
+    spawnProviderReader.forget();
+    return result;
+  });
+  const spawnProviderBillingSetter = resolveSpawnProviderBillingSetter(spawnProviderReader);
+  server.handle(spawnProviderBillingSetRpc, async (input) => {
+    const result = await spawnProviderBillingSetter(input);
     spawnProviderReader.forget();
     return result;
   });
