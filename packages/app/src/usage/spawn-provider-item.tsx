@@ -327,6 +327,30 @@ function ExtraLines({ show, uiStyle }: { show: SpawnProviderShow; uiStyle: Style
   );
 }
 
+// 畳んだ状態: 走行中の1行(+全体停止・死活の赤字警告があるときだけその行)。
+function CollapsedLines({
+  running,
+  alertStatus,
+  runningStyle,
+}: {
+  running: NonNullable<SpawnProviderShow["running"]>;
+  alertStatus: SpawnProviderShow["status"] | null;
+  runningStyle: StyleProp<TextStyle>;
+}) {
+  return (
+    <>
+      <Text numberOfLines={4} style={runningStyle} testID="sidebar-spawn-provider-running">
+        {running.line}
+      </Text>
+      {alertStatus ? (
+        <Text numberOfLines={2} style={styles.mismatch} testID="sidebar-spawn-provider-status">
+          {alertStatus.line}
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
 function Trigger({
   show,
   status,
@@ -358,6 +382,15 @@ function Trigger({
   );
   const uiLine = show?.ui_line ?? null;
   const reviewLine = show?.review_line ?? null;
+  // 畳んだ状態では「走行中」の行だけを常時出し、他の行(起動先・出口レビュー+日時点検・
+  // 課金・状態)はタップして開いた時だけ出す(2026-12-17 ui-faaa04d3e2、ユーザー指示)。
+  // 走行中が読めないときは従来どおり全部出す(空白にしない)。全体停止・死活の赤字警告
+  // (status.alert)は畳んだ時も出す(安全網の死活を畳まない、出口レビュー指摘1への対処)。
+  const running = show?.running ?? null;
+  const collapsed = !open && running !== null;
+  const alertStatus = show?.status?.alert ? show.status : null;
+  const mismatched = (running?.mismatch ?? 0) > 0;
+  const runningStyle = useMemo(() => [styles.text, mismatched && styles.mismatch], [mismatched]);
   const state = useMemo(() => ({ expanded: open }), [open]);
   const lineStyle = useMemo(() => [styles.text, unreadable && styles.unreadable], [unreadable]);
   const uiStyle = useMemo(() => [styles.text, styles.uiText], []);
@@ -371,20 +404,26 @@ function Trigger({
       onLayout={keepHeight}
       testID="sidebar-spawn-provider-line"
     >
-      <Text numberOfLines={2} style={lineStyle}>
-        {line}
-      </Text>
-      {reviewLine ? (
-        <Text numberOfLines={1} style={uiStyle}>
-          {reviewLine}
-        </Text>
-      ) : null}
-      {uiLine ? (
-        <Text numberOfLines={1} style={uiStyle}>
-          {uiLine}
-        </Text>
-      ) : null}
-      {show ? <ExtraLines show={show} uiStyle={uiStyle} /> : null}
+      {collapsed ? (
+        <CollapsedLines running={running} alertStatus={alertStatus} runningStyle={runningStyle} />
+      ) : (
+        <>
+          <Text numberOfLines={2} style={lineStyle}>
+            {line}
+          </Text>
+          {reviewLine ? (
+            <Text numberOfLines={1} style={uiStyle}>
+              {reviewLine}
+            </Text>
+          ) : null}
+          {uiLine ? (
+            <Text numberOfLines={1} style={uiStyle}>
+              {uiLine}
+            </Text>
+          ) : null}
+          {show ? <ExtraLines show={show} uiStyle={uiStyle} /> : null}
+        </>
+      )}
     </Pressable>
   );
 }

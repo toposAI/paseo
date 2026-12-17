@@ -68,6 +68,11 @@ test("2グループ行は「子スレ+サブエージェント」「出口レビ
   assert.equal(spawnProviderGroupLine("", null), "子スレ+サブエージェント: 読めない");
   assert.equal(spawnProviderReviewLine(null), null);
   assert.equal(
+    spawnProviderReviewLine("出口レビュー Opus 5.5 medium / 日時点検 Fable 5.2 low"),
+    "出口レビュー Opus 5.5 medium / 日時点検 Fable 5.2 low",
+  );
+  // 旧Python(名前なし)の間は前置する(版ずれ対策)。
+  assert.equal(
     spawnProviderReviewLine("Opus 5.5 medium / Fable 5.2 low"),
     "出口レビュー+日時点検: Opus 5.5 medium / Fable 5.2 low",
   );

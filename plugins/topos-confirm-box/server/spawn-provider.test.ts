@@ -37,7 +37,7 @@ const SHOW = {
   ok: true,
   provider_line: "子スレ: Claude(Sonnet 5.5)",
   subagent_line: "Ember 1.1 low(調べ物) / Ember 1.1 high(実装)",
-  review_line: "Opus 5.5 medium / Fable 5.2 low",
+  review_line: "出口レビュー Opus 5.5 medium / 日時点検 Fable 5.2 low",
   review_candidates: [
     { name: "fable", label: "Fable 5.2 low", detail: "日時点検の担当", current: true },
     { name: "opus", label: "Opus 5.5 low", detail: "日時点検の担当", current: false },
@@ -72,7 +72,7 @@ test("show は CLI を呼び、画面がそのまま描ける形へ直す", asyn
     s.line,
     "子スレ+サブエージェント: Claude(Sonnet 5.5) / Ember 1.1 low(調べ物) / Ember 1.1 high(実装)",
   );
-  assert.equal(s.review_line, "出口レビュー+日時点検: Opus 5.5 medium / Fable 5.2 low");
+  assert.equal(s.review_line, "出口レビュー Opus 5.5 medium / 日時点検 Fable 5.2 low");
   assert.deepEqual(
     s.review_candidates.map((c) => c.name),
     ["fable", "opus"],
@@ -277,7 +277,7 @@ test("review-set は review-set opus --commit --json を呼び、切り替え後
   const { env, log } = fakeCheckout(JSON.stringify({ ok: true }));
   const after = {
     ...SHOW,
-    review_line: "Opus 5.5 medium / Opus 5.5 low",
+    review_line: "出口レビュー Opus 5.5 medium / 日時点検 Opus 5.5 low",
     review_candidates: [
       { name: "fable", label: "Fable 5.2 low", detail: "日時点検の担当", current: false },
       { name: "opus", label: "Opus 5.5 low", detail: "日時点検の担当", current: true },
@@ -293,7 +293,7 @@ test("review-set は review-set opus --commit --json を呼び、切り替え後
   assert.equal(out.ok, true);
   assert.equal(out.message, "日時点検: Opus 5.5 low");
   assert.equal(out.show?.review_candidates.find((c) => c.current)?.name, "opus");
-  assert.equal(out.show?.review_line, "出口レビュー+日時点検: Opus 5.5 medium / Opus 5.5 low");
+  assert.equal(out.show?.review_line, "出口レビュー Opus 5.5 medium / 日時点検 Opus 5.5 low");
 });
 
 test("review-set の終了3でも成功にせず、切り替え後の姿を返す", async () => {

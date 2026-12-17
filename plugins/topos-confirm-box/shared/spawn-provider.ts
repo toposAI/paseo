@@ -43,9 +43,14 @@ export function spawnProviderGroupLine(providerLine: string, subagentLine: strin
   return `子スレ+サブエージェント: ${rest}${tail}`;
 }
 
-/** 2グループ行目「出口レビュー+日時点検: …」。無ければ null。 */
+/** 2グループ行目。新の Python は値ごとに名前を付ける(「出口レビュー … / 日時点検 …」)ため
+ * そのまま出す。旧の Python(名前なし)には従来どおり前置する(版ずれの間も二重・欠落にしない、
+ * 2026-12-17 ui-faaa04d3e2、出口レビュー指摘2への対処)。無ければ null。 */
 export function spawnProviderReviewLine(reviewLine: string | null): string | null {
-  return reviewLine ? `出口レビュー+日時点検: ${reviewLine}` : null;
+  if (!reviewLine) return null;
+  return reviewLine.startsWith("出口レビュー")
+    ? reviewLine
+    : `出口レビュー+日時点検: ${reviewLine}`;
 }
 
 /** 日時点検の切替候補の行(従量の確認は無い。出口レビューは安全網で Opus 固定のため候補にしない)。 */
