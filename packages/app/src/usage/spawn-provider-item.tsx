@@ -412,12 +412,12 @@ function Trigger({
             {line}
           </Text>
           {reviewLine ? (
-            <Text numberOfLines={1} style={uiStyle}>
+            <Text numberOfLines={3} style={uiStyle}>
               {reviewLine}
             </Text>
           ) : null}
           {uiLine ? (
-            <Text numberOfLines={1} style={uiStyle}>
+            <Text numberOfLines={3} style={uiStyle}>
               {uiLine}
             </Text>
           ) : null}
