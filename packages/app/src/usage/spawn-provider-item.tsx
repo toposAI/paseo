@@ -274,6 +274,14 @@ export function SpawnProviderItem() {
   );
 }
 
+// 数字+単位(18分・1時間)と「日時点検」の途中で折り返さない(語結合子 U+2060)。
+const WORD_JOINER = "\u2060";
+function noBreak(text: string): string {
+  return text
+    .replace(/(\d)(分|時間|件|回)/g, `$1${WORD_JOINER}$2`)
+    .replace(/日時点検/g, ["日", "時", "点", "検"].join(WORD_JOINER));
+}
+
 function triggerLabel(line: string, show: SpawnProviderShow | null): string {
   return [
     line,
@@ -320,7 +328,7 @@ function ExtraLines({ show, uiStyle }: { show: SpawnProviderShow; uiStyle: Style
       ) : null}
       {running ? (
         <Text numberOfLines={4} style={runningStyle} testID="sidebar-spawn-provider-running">
-          {running.line}
+          {noBreak(running.line)}
         </Text>
       ) : null}
     </>
@@ -340,7 +348,7 @@ function CollapsedLines({
   return (
     <>
       <Text numberOfLines={4} style={runningStyle} testID="sidebar-spawn-provider-running">
-        {running.line}
+        {noBreak(running.line)}
       </Text>
       {alertStatus ? (
         <Text numberOfLines={2} style={styles.mismatch} testID="sidebar-spawn-provider-status">
@@ -409,16 +417,16 @@ function Trigger({
       ) : (
         <>
           <Text numberOfLines={4} style={lineStyle}>
-            {line}
+            {noBreak(line)}
           </Text>
           {reviewLine ? (
             <Text numberOfLines={3} style={uiStyle}>
-              {reviewLine}
+              {noBreak(reviewLine)}
             </Text>
           ) : null}
           {uiLine ? (
             <Text numberOfLines={3} style={uiStyle}>
-              {uiLine}
+              {noBreak(uiLine)}
             </Text>
           ) : null}
           {show ? <ExtraLines show={show} uiStyle={uiStyle} /> : null}
