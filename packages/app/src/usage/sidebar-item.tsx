@@ -201,14 +201,14 @@ function PinnedUsageRowView({ row }: { row: PinnedUsageRow }) {
     percentsWidth,
     windowCount: row.sources.reduce((count, source) => count + source.windows.length, 0),
   });
-  // A line with no numbers to keep says why in one short line, where the icon and percents would be.
+  // A line with no numbers to keep says why, in place of the icon and percents.
   if (row.sources.length === 0 && row.problem) {
     return (
       <View style={styles.row}>
         <View style={styles.line} onLayout={handleAvailableLayout}>
           <Text
             style={styles.failedText}
-            numberOfLines={1}
+            numberOfLines={3}
             testID="sidebar-usage-failed"
           >{`! ${usageCopy.fetchFailed(row.problem)}`}</Text>
         </View>
@@ -279,7 +279,7 @@ function PinnedUsageLine({
                 window.stale ? styles.stalePercent : null,
                 layout === "meters" ? null : leadStyle,
               ]}
-              numberOfLines={1}
+              numberOfLines={2}
               testID={measuring ? undefined : "sidebar-usage-pinned-window"}
             >
               {window.percentText}
@@ -293,7 +293,7 @@ function PinnedUsageLine({
         );
       })}
       {source.staleAgo ? (
-        <Text style={styles.note} numberOfLines={1}>
+        <Text style={styles.note} numberOfLines={2}>
           {usageCopy.staleNote(source.staleAgo)}
         </Text>
       ) : null}
@@ -383,7 +383,8 @@ const styles = StyleSheet.create((theme) => ({
   stalePercent: {
     color: theme.colors.foregroundMuted,
   },
-  // How old the kept numbers are, after them; it never wraps, and shrinks before the percents do.
+  // How old the kept numbers are, after them; it wraps to at most two lines, and shrinks
+  // before the percents do.
   note: {
     flexShrink: 1,
     minWidth: 0,
