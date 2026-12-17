@@ -408,7 +408,7 @@ function Trigger({
         <CollapsedLines running={running} alertStatus={alertStatus} runningStyle={runningStyle} />
       ) : (
         <>
-          <Text numberOfLines={2} style={lineStyle}>
+          <Text numberOfLines={4} style={lineStyle}>
             {line}
           </Text>
           {reviewLine ? (
