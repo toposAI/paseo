@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
-import { isAbsolute, join, resolve } from "path";
+import { dirname, isAbsolute, join, resolve } from "path";
 import { z } from "zod";
 
 const ChangeRequestLookupTargetSchema = z.object({
@@ -157,6 +157,22 @@ function getGitDirForWorktreeRoot(worktreeRoot: string): string {
   return gitPath;
 }
 
+/** Locate the admin directory used for shared refs and configuration. */
+export async function getGitCommonDirForWorktreeRoot(worktreeRoot: string): Promise<string | null> {
+  let gitDir: string;
+  try {
+    gitDir = getGitDirForWorktreeRoot(worktreeRoot);
+  } catch {
+    return null;
+  }
+  try {
+    const commonDir = readFileSync(join(gitDir, "commondir"), "utf8").trim();
+    return commonDir ? resolve(gitDir, commonDir) : gitDir;
+  } catch {
+    return gitDir;
+  }
+}
+
 export function getPaseoWorktreeMetadataPath(worktreeRoot: string): string {
   const gitDir = getGitDirForWorktreeRoot(worktreeRoot);
   return join(gitDir, "paseo", "worktree.json");
@@ -305,6 +321,33 @@ export function markPaseoWorktreeFirstAgentBranchAutoNameAttempted(
   };
   writePaseoWorktreeMetadataFile(worktreeRoot, next);
   return next;
+}
+
+export async function hasPaseoWorktreeMetadata(worktreeRoot: string): Promise<boolean> {
+  try {
+    return readPaseoWorktreeMetadata(worktreeRoot) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Filesystem-only search for a Paseo worktree root at or above cwd: the
+ * first directory containing a .git entry wins, and it only counts when
+ * its git admin dir holds the paseo/worktree.json marker.
+ */
+export async function findPaseoWorktreeRootForCwd(cwd: string): Promise<string | null> {
+  let current = resolve(cwd);
+  for (;;) {
+    if (existsSync(join(current, ".git"))) {
+      return (await hasPaseoWorktreeMetadata(current)) ? current : null;
+    }
+    const parent = dirname(current);
+    if (parent === current) {
+      return null;
+    }
+    current = parent;
+  }
 }
 
 export function readPaseoWorktreeMetadata(worktreeRoot: string): PaseoWorktreeMetadata | null {

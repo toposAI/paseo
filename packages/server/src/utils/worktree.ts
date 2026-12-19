@@ -4,11 +4,13 @@ import {
   constants as fsConstants,
   existsSync,
   mkdirSync,
+  realpath as realpathCallback,
   realpathSync,
   rmSync,
   statSync,
 } from "fs";
 import { copyFile, rm, stat } from "fs/promises";
+import pLimit from "p-limit";
 import { join, basename, dirname, isAbsolute, resolve, sep } from "path";
 import net from "node:net";
 import { createHash } from "node:crypto";
@@ -34,16 +36,27 @@ import {
   isQualifiedRef,
   type PaseoWorktreeChangeRequestHint,
   readPaseoWorktreeMetadata,
+  hasPaseoWorktreeMetadata,
+  findPaseoWorktreeRootForCwd,
   readPaseoWorktreeRuntimePort,
   writePaseoWorktreeMetadata,
   writePaseoWorktreeRuntimeMetadata,
 } from "./worktree-metadata.js";
-import { runGitCommand } from "./run-git-command.js";
+import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { spawnProcess } from "./spawn.js";
 import { resolvePaseoHome } from "../server/paseo-home.js";
 import { createExternalProcessEnv } from "../server/paseo-env.js";
+import type { CheckoutReadSession, WorktreeRegistration } from "./checkout-read-session.js";
 import { parseGitRevParsePath, resolveGitRevParsePath } from "./git-rev-parse-path.js";
-import { expandTilde, getRealpathAwareRelativePath, isPathInsideRoot } from "./path.js";
+import {
+  areEquivalentPaths,
+  createPathContainmentMatcher,
+  expandTilde,
+  getRealpathAwareRelativePath,
+  getRelativePathInsideRoot,
+  isPathInsideRoot,
+  normalizePathForComparison,
+} from "./path.js";
 import { terminateWithTreeKill } from "./tree-kill.js";
 
 export { slugify, validateBranchSlug } from "@getpaseo/protocol/branch-slug";
@@ -170,6 +183,8 @@ export interface PaseoWorktreeOwnership {
 
 export interface PaseoWorktreeOwnershipOptions extends WorktreeRootOptions {
   knownGitCommonDir?: string | null;
+  readSession?: CheckoutReadSession;
+  runGitCommand?: RunGitCommand;
 }
 
 export interface WorktreeRootOptions {
@@ -922,6 +937,9 @@ export function mapWorkspaceRelativeCwdToWorktree(input: {
   return mappedCwd;
 }
 
+const resolveNativeOwnershipPath = promisify(realpathCallback.native);
+const ownershipIdentityIo = pLimit(2);
+
 function normalizePathForOwnership(input: string): string {
   try {
     return realpathSync(input);
@@ -930,8 +948,35 @@ function normalizePathForOwnership(input: string): string {
   }
 }
 
-function resolveRepoRootFromGitCommonDir(commonDir: string): string {
-  const normalizedCommonDir = normalizePathForOwnership(commonDir);
+async function ownershipPathVariants(input: string): Promise<string[]> {
+  const variants = new Set([input, await normalizePathForOwnership(input)]);
+  try {
+    variants.add(await ownershipIdentityIo(() => resolveNativeOwnershipPath(input)));
+  } catch {
+    // Missing descendants still match a lexical or established root spelling.
+  }
+  return [...variants];
+}
+
+async function canonicalizeOwnershipPath(input: string): Promise<string> {
+  try {
+    return await ownershipIdentityIo(() => resolveNativeOwnershipPath(input));
+  } catch {
+    return normalizePathForOwnership(input);
+  }
+}
+
+async function areEquivalentOwnershipPaths(left: string, right: string): Promise<boolean> {
+  if (areEquivalentPaths(left, right)) return true;
+  const [leftVariants, rightVariants] = await Promise.all([
+    ownershipPathVariants(left),
+    ownershipPathVariants(right),
+  ]);
+  return leftVariants.some((l) => rightVariants.some((r) => areEquivalentPaths(l, r)));
+}
+
+async function resolveRepoRootFromGitCommonDir(commonDir: string): Promise<string> {
+  const normalizedCommonDir = await normalizePathForOwnership(commonDir);
   return basename(normalizedCommonDir) === ".git"
     ? dirname(normalizedCommonDir)
     : normalizedCommonDir;
@@ -948,13 +993,31 @@ export async function isPaseoOwnedWorktreeCwd(
   // could be fully cleaned up). We still want to allow archiving in that case.
   let repoRoot: string | undefined;
   if (options?.knownGitCommonDir) {
-    repoRoot = resolveRepoRootFromGitCommonDir(options.knownGitCommonDir);
+    repoRoot = await resolveRepoRootFromGitCommonDir(options.knownGitCommonDir);
   } else if (options?.knownGitCommonDir === undefined) {
     try {
       const gitCommonDir = await getGitCommonDir(cwd);
-      repoRoot = resolveRepoRootFromGitCommonDir(gitCommonDir);
+      repoRoot = await resolveRepoRootFromGitCommonDir(gitCommonDir);
     } catch {
       // ignore
+    }
+  }
+
+  // Worktrees placed at plugin-chosen paths are
+  // proven by the marker createWorktree writes unconditionally: a
+  // paseo/worktree.json in the worktree's git admin dir, with the path
+  // still registered in the repo's `git worktree list`. The marker alone
+  // is not proof — it lives in a git admin dir a user can copy into a
+  // hand-made directory that git does not know about.
+  if (options?.knownGitCommonDir !== null) {
+    const metadataProof = await resolveMetadataOwnedWorktree(cwd, repoRoot, options);
+    if (metadataProof) {
+      return {
+        allowed: true,
+        ...(repoRoot !== undefined ? { repoRoot } : {}),
+        worktreeRoot: metadataProof.worktreeRoot,
+        worktreePath: metadataProof.worktreePath,
+      };
     }
   }
 
@@ -991,18 +1054,142 @@ export async function isPaseoOwnedWorktreeCwd(
   };
 }
 
+async function resolveMetadataOwnedWorktree(
+  cwd: string,
+  repoRoot: string | undefined,
+  options?: PaseoWorktreeOwnershipOptions,
+): Promise<{ worktreePath: string; worktreeRoot: string } | null> {
+  try {
+    const root = await findPaseoWorktreeRootForCwd(cwd);
+    if (!root) return null;
+    const candidate = await normalizePathForOwnership(root);
+    if (repoRoot !== undefined && (await areEquivalentOwnershipPaths(candidate, repoRoot)))
+      return null;
+    return (await isRegisteredGitWorktree(candidate, options))
+      ? { worktreePath: candidate, worktreeRoot: dirname(candidate) }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function isRegisteredGitWorktree(
+  candidate: string,
+  options?: PaseoWorktreeOwnershipOptions,
+): Promise<boolean> {
+  if (options?.readSession && options.knownGitCommonDir) {
+    const registration = await readWorktreeRegistration(
+      candidate,
+      options.knownGitCommonDir,
+      options.readSession,
+      options.runGitCommand,
+    );
+    return registration.contains(candidate);
+  }
+  const { entries } = await readGitWorktreeEntries(candidate);
+  const matcher = createPathContainmentMatcher({
+    roots: await ownershipPathVariants(candidate),
+    compareAsWindows: process.platform === "win32",
+  });
+  for (const entry of entries) {
+    if (matcher.matchesExact(entry.path)) return true;
+    const entryVariants = await ownershipPathVariants(entry.path);
+    if (entryVariants.some((variant) => matcher.matchesExact(variant))) return true;
+  }
+  return false;
+}
+
+export async function readWorktreeRegistration(
+  cwd: string,
+  gitCommonDir: string,
+  session: CheckoutReadSession,
+  run: RunGitCommand = runGitCommand,
+): Promise<WorktreeRegistration> {
+  const repository = normalizePathForComparison(
+    await canonicalizeOwnershipPath(gitCommonDir),
+    process.platform === "win32",
+  );
+  return session.readWorktrees(repository, async () => {
+    const { entries } = await readGitWorktreeEntries(cwd, run);
+    const registeredPaths = new Set(entries.map((entry) => resolve(entry.path)));
+    const resolvedPaths = new Map<string, Promise<string[]>>();
+    return {
+      entries,
+      async contains(candidate) {
+        const matcher = createPathContainmentMatcher({
+          roots: await ownershipPathVariants(candidate),
+          compareAsWindows: process.platform === "win32",
+        });
+        for (const registered of registeredPaths) {
+          if (matcher.matchesExact(registered)) return true;
+        }
+        for (const registered of registeredPaths) {
+          let variants = resolvedPaths.get(registered);
+          if (!variants) {
+            variants = ownershipPathVariants(registered);
+            resolvedPaths.set(registered, variants);
+          }
+          if ((await variants).some((variant) => matcher.matchesExact(variant))) return true;
+        }
+        return false;
+      },
+    };
+  });
+}
+
 type ParsedPaseoWorktreeInfo = Omit<PaseoWorktreeInfo, "createdAt">;
 
-function parseWorktreeList(output: string): ParsedPaseoWorktreeInfo[] {
-  const entries: ParsedPaseoWorktreeInfo[] = [];
-  let current: ParsedPaseoWorktreeInfo | null = null;
+interface ParsedWorktreeEntry extends ParsedPaseoWorktreeInfo {
+  /** A bare repository or a worktree whose directory is gone; nothing can work there. */
+  unusable?: true;
+  isBare?: true;
+}
 
-  for (const line of output.split("\n")) {
-    if (line.startsWith("worktree ")) {
+/**
+ * Single worktree-list reader shared by adoption snapshots, discovery, and marker ownership.
+ * Uses Git 2.36+'s NUL-delimited `-z` output (`exact: true`) to preserve paths containing
+ * line breaks or trailing whitespace, falling back to line-delimited `--porcelain`
+ * (`exact: false`) on Git 2.35 and earlier.
+ */
+async function readGitWorktreeEntries(
+  cwd: string,
+  run: RunGitCommand = runGitCommand,
+): Promise<{ entries: ParsedWorktreeEntry[]; exact: boolean }> {
+  const nulResult = await run(["worktree", "list", "--porcelain", "-z"], {
+    cwd,
+    envOverlay: READ_ONLY_GIT_ENV,
+    acceptExitCodes: [0, 129],
+  });
+  if (nulResult.exitCode === 0) {
+    return {
+      entries: parseWorktreeEntriesTokens(nulResult.stdout.split("\0"), false),
+      exact: true,
+    };
+  }
+  const { stdout } = await run(["worktree", "list", "--porcelain"], {
+    cwd,
+    envOverlay: READ_ONLY_GIT_ENV,
+  });
+  return {
+    entries: parseWorktreeEntriesTokens(stdout.split("\n"), true),
+    exact: false,
+  };
+}
+
+function parseWorktreeEntriesTokens(
+  tokens: readonly string[],
+  lineDelimited: boolean,
+): ParsedWorktreeEntry[] {
+  const entries: ParsedWorktreeEntry[] = [];
+  let current: ParsedWorktreeEntry | null = null;
+
+  for (const rawToken of tokens) {
+    const token = lineDelimited ? rawToken.replace(/\r$/, "") : rawToken;
+    if (token.startsWith("worktree ")) {
       if (current?.path) {
         entries.push(current);
       }
-      current = { path: line.slice("worktree ".length).trim() };
+      current = { path: token.slice("worktree ".length).trim() };
       continue;
     }
 
@@ -1010,12 +1197,17 @@ function parseWorktreeList(output: string): ParsedPaseoWorktreeInfo[] {
       continue;
     }
 
-    if (line.startsWith("branch ")) {
-      const ref = line.slice("branch ".length).trim();
+    if (token.startsWith("branch ")) {
+      const ref = token.slice("branch ".length).trim();
       current.branchName = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
-    } else if (line.startsWith("HEAD ")) {
-      current.head = line.slice("HEAD ".length).trim();
-    } else if (line.trim().length === 0) {
+    } else if (token.startsWith("HEAD ")) {
+      current.head = token.slice("HEAD ".length).trim();
+    } else if (token === "bare") {
+      current.isBare = true;
+      current.unusable = true;
+    } else if (token.startsWith("prunable")) {
+      current.unusable = true;
+    } else if ((lineDelimited ? token.trim() : token).length === 0) {
       if (current.path) {
         entries.push(current);
       }
@@ -1052,17 +1244,22 @@ export async function listPaseoWorktrees({
   worktreesRoot?: string;
 }): Promise<PaseoWorktreeInfo[]> {
   const projectWorktreesRoot = await getPaseoWorktreesRoot(cwd, paseoHome, worktreesRoot);
-  const { stdout } = await runGitCommand(["worktree", "list", "--porcelain"], {
-    cwd,
-    envOverlay: READ_ONLY_GIT_ENV,
-  });
+  const { entries } = await readGitWorktreeEntries(cwd);
 
-  return parseWorktreeList(stdout)
-    .map((entry) => Object.assign({}, entry, { path: normalizePathForOwnership(entry.path) }))
-    .filter((entry) => getRealpathAwareRelativePath(projectWorktreesRoot, entry.path) !== null)
-    .map((entry) =>
-      Object.assign({}, entry, { createdAt: resolveWorktreeCreatedAtIso(entry.path) }),
-    );
+  const mainCheckoutPath = await resolveRepoRootFromGitCommonDir(await getGitCommonDir(cwd));
+  const roots = await ownershipPathVariants(projectWorktreesRoot);
+  const worktrees: PaseoWorktreeInfo[] = [];
+  // Inspect foreign paths sequentially; a large worktree list must not consume the FS pool.
+  for (const { unusable: _unusable, isBare: _isBare, ...entry } of entries) {
+    const path = await normalizePathForOwnership(entry.path);
+    if (
+      !roots.some((root) => getRelativePathInsideRoot(root, path) !== null) &&
+      !(path !== mainCheckoutPath && (await hasPaseoWorktreeMetadata(path)))
+    )
+      continue;
+    worktrees.push({ ...entry, path, createdAt: await resolveWorktreeCreatedAtIso(path) });
+  }
+  return worktrees;
 }
 
 export interface DeletePaseoWorktreeOptions {
@@ -1778,5 +1975,7 @@ async function isBranchCheckedOut(cwd: string, branchName: string): Promise<bool
     cwd,
     envOverlay: READ_ONLY_GIT_ENV,
   });
-  return parseWorktreeList(stdout).some((entry) => entry.branchName === branchName);
+  return parseWorktreeEntriesTokens(stdout.split("\n"), true).some(
+    (entry) => entry.branchName === branchName,
+  );
 }
