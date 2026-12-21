@@ -273,6 +273,7 @@ import {
   type DetailThread,
   resolveLiveThreads,
 } from "./server/priority.js";
+import { readBundleField, resolveBundleRunner } from "./server/bundle-progress.js";
 import type { PriorityProject } from "./shared/contract.js";
 import {
   answerlessAllowBlocked,
@@ -1369,12 +1370,15 @@ export default function contribute(server: PluginServerContext) {
     if (!project) return null;
     // 登録簿が読めなくても中身(説明・未決の判断)は出す。子スレ欄だけ空になる
     const threads = await readLiveThreads(ctx, dir);
-    return buildPriorityDetail(
+    const detail = buildPriorityDetail(
       project,
       threads,
       readOpenQuestions(dir, project.name),
       readMembershipRow(dir, project.id),
     );
+    // 束の経過は取れなくても詳細は開ける(失敗・時間切れは欄を出さないだけ)
+    const bundle = await readBundleField(resolveBundleRunner(), project.id);
+    return bundle ? { ...detail, bundle } : detail;
   });
 
   server.handle(priorityMoveRpc, async (input) => {

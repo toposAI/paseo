@@ -9,7 +9,7 @@
  * 11件目以降が画面から消え、並べ替えの書き戻しで台帳からも消えていた)。上限は台帳側の受け入れ上限だけ。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, Text, TextInput, View } from "react-native";
+import { Linking, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useRpc } from "@getpaseo/plugin/client";
 import { onBoxChanged } from "./events.js";
 import { ArchiveIcon } from "./Icons.js";
@@ -25,6 +25,65 @@ import type { PriorityDetail, PriorityListOutput, PriorityProject } from "../sha
 
 /** 中身に出す子スレ1件(契約の `thread` と同じ形。`thread` は null になりうるので NonNullable)。 */
 type DetailThread = NonNullable<PriorityDetail["thread"]>;
+type BundleProgress = NonNullable<PriorityDetail["bundle"]>;
+
+/** 経過の最初に出す件数(続きは「もっと見る」)。
+ *  ノートの絶対パスを Vault からの相対に直す(「ノートを開く」の URL 用。外のパスは空)。 */
+const BUNDLE_SHOWN = 20;
+export function vaultRelPath(file: string): string {
+  const m = /^(.*?Obsidian_Vault)\/(.+)$/.exec(file || "");
+  return m ? m[2] : "";
+}
+
+/** 「ノートを開く」の URL。Vault の表示サーバー(Topos の m.html)を環境変数で差し替えられる。 */
+export function noteUrl(
+  rel: string,
+  base = "https://usermac-studio-server.tail84c277.ts.net:8445",
+): string {
+  return `${base.replace(/\/+$/, "")}/m.html#vault=${encodeURIComponent(rel)}`;
+}
+
+/** 束の経過の節。最新が上、枠の中で縦に遡れる。Obsidian は自動で開かない(リンクを押したときだけ)。 */
+function BundleSection({ bundle, styles }: { bundle: BundleProgress; styles: Styles }) {
+  const [shown, setShown] = useState(BUNDLE_SHOWN);
+  const rel = vaultRelPath(bundle.path);
+  const openNote = useCallback(() => {
+    if (rel) void Linking.openURL(noteUrl(rel)).catch(() => {});
+  }, [rel]);
+  const showMore = useCallback(() => setShown((n) => n + BUNDLE_SHOWN), []);
+  const entries = bundle.entries;
+  return (
+    <View style={gap4}>
+      <View style={detailThreadRow}>
+        <Text style={styles.subject}>経過</Text>
+        {rel ? (
+          <Pressable accessibilityRole="link" onPress={openNote}>
+            <Text style={styles.link}>ノートを開く</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {entries.length === 0 ? (
+        <Text style={styles.muted}>まだ経過はありません</Text>
+      ) : (
+        <ScrollView style={bundleScroll} nestedScrollEnabled>
+          {entries.slice(0, shown).map((e) => (
+            <View key={`${e.at}-${e.ledgerId}-${e.title}`} style={gap4}>
+              <Text style={styles.text}>{`${e.at} ${e.title}`.trim()}</Text>
+              <Text
+                style={styles.muted}
+              >{`${e.ledgerId}${e.tests ? ` ・試験 ${e.tests}` : ""}`}</Text>
+            </View>
+          ))}
+          {entries.length > shown ? (
+            <Pressable accessibilityRole="button" onPress={showMore}>
+              <Text style={styles.link}>{`もっと見る(残り ${entries.length - shown} 件)`}</Text>
+            </Pressable>
+          ) : null}
+        </ScrollView>
+      )}
+    </View>
+  );
+}
 
 const REFRESH_MS = 30_000;
 
@@ -312,6 +371,8 @@ const detailThreadRow = {
   paddingVertical: 2,
 };
 const rowActionGap = [rankRow, gap8];
+// 経過の枠: 中で縦に遡れるよう高さを抑える
+const bundleScroll = { maxHeight: 240 };
 
 function StatusChip({ text, color }: { text: string; color: string }) {
   const st = useMemo(
@@ -329,6 +390,12 @@ function StatusChip({ text, color }: { text: string; color: string }) {
     [color],
   );
   return <Text style={st}>{text}</Text>;
+}
+
+/** 新しい項目の印。題名が「構想から追加」で始まるものは構想から来たと分かるよう別の印にする。 */
+function projectMark(p: PriorityProject): string {
+  if (!p.isNew) return "";
+  return p.note.startsWith("構想から追加") ? "【構想】" : "【新規】";
 }
 
 function RankRow({
@@ -352,11 +419,7 @@ function RankRow({
   const labelStyle = useMemo(() => [styles.text, grow], [styles.text]);
   const noStyle = useMemo(() => [styles.muted, rankNo, noSelect], [styles.muted]);
   const running = project.running ?? 0;
-  const mark = project.isNew
-    ? project.note.startsWith("構想から追加")
-      ? "【構想】"
-      : "【新規】"
-    : "";
+  const mark = projectMark(project);
   // 【構想】の印と重ならないよう、題名先頭の「構想: 」は落とす
   const name = mark === "【構想】" ? project.name.replace(/^構想[:\uFF1A]\s*/, "") : project.name;
   const label = `${mark}${project.thread ? `${name} ›` : name}`;
@@ -547,6 +610,7 @@ function DetailPanel({
           <ThreadLine key={t.agentId} thread={t} styles={styles} onOpenThread={onOpenThread} />
         ))
       )}
+      {data.bundle ? <BundleSection bundle={data.bundle} styles={styles} /> : null}
       <Text style={styles.muted}>{`未決の判断 ${data.pendingQuestions.length} 件`}</Text>
       {data.pendingQuestions.slice(0, 5).map((q) => (
         <Text key={q.id} style={styles.text} numberOfLines={2}>

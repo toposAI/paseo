@@ -552,6 +552,28 @@ export const PriorityDetailSchema = z.object({
   relatedLive: z.number().optional(),
   /** この項目名を `project` に持つ、未決の確認箱の項目(最大10件)。 */
   pendingQuestions: z.array(z.object({ id: z.string(), subject: z.string(), ts: z.number() })),
+  /**
+   * 束の経過(`scripts/bundle_progress_note.py show --project` の答え。新しい順)。
+   * **任意の欄**: 道具が無い・失敗・時間切れ・束に結びつかないときは無い(古いサーバーと混ざっても落ちない)。
+   * `path` は Vault 内のノートの絶対パス。「ノートを開く」はこれを相対に直して使う。
+   */
+  bundle: z
+    .object({
+      id: z.string(),
+      name: z.string(),
+      path: z.string(),
+      entries: z.array(
+        z.object({
+          ledgerId: z.string(),
+          at: z.string(),
+          title: z.string(),
+          tests: z.string(),
+          report: z.string(),
+          lines: z.array(z.string()),
+        }),
+      ),
+    })
+    .optional(),
 });
 export type PriorityDetail = z.infer<typeof PriorityDetailSchema>;
 
