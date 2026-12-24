@@ -1080,21 +1080,31 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (this.disposed) {
       return;
     }
-    const target = this.workspaceTargets.get(resolve(cwd));
+    // The innermost registered folder containing this path.
+    const opened = resolve(cwd);
+    let target: WorkspaceGitTarget | undefined;
+    for (const candidate of this.workspaceTargets.values()) {
+      const contains = opened === candidate.cwd || opened.startsWith(`${candidate.cwd}${sep}`);
+      if (contains && candidate.cwd.length > (target?.cwd.length ?? 0)) target = candidate;
+    }
     if (!target || target.closed) {
       return;
     }
     target.openedUntilMs = this.deps.now().getTime() + WORKSPACE_OPENED_TTL_MS;
-    const workingTreeTarget = this.getWorkingTreeWatchTargetForWorkspace(target);
-    if (workingTreeTarget?.ignoreRefreshDeferred) {
-      workingTreeTarget.ignoreRefreshDeferred = false;
-      void this.refreshWorkingTreeIgnoredDirectories(workingTreeTarget);
-    }
+    this.flushDeferredIgnoreRefresh(target);
     const deferred = target.deferredRequest;
     if (deferred) {
       target.deferredRequest = null;
       // It was already put off once: do not let the throttle drop it.
       void this.refreshWorkspaceTarget(target, { ...deferred, queueIfBusy: true });
+    }
+  }
+
+  private flushDeferredIgnoreRefresh(target: WorkspaceGitTarget): void {
+    const workingTreeTarget = this.getWorkingTreeWatchTargetForWorkspace(target);
+    if (workingTreeTarget?.ignoreRefreshDeferred) {
+      workingTreeTarget.ignoreRefreshDeferred = false;
+      void this.refreshWorkingTreeIgnoredDirectories(workingTreeTarget);
     }
   }
 
@@ -1124,6 +1134,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.deferredRequest = this.mergeRefreshRequests(target.deferredRequest, request);
       return Promise.resolve();
     }
+    this.flushDeferredIgnoreRefresh(target);
     const merged = this.mergeRefreshRequests(target.deferredRequest, request);
     target.deferredRequest = null;
     return this.refreshWorkspaceTarget(target, merged);
@@ -2117,7 +2128,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.ignoreRefreshDeferred = true;
       return Promise.resolve();
     }
-    target.ignoredDirectoriesLoaded = true;
     target.ignoredDirectoriesRefreshRequested = true;
     if (target.ignoredDirectoriesRefreshPromise) {
       return target.ignoredDirectoriesRefreshPromise;
@@ -2174,6 +2184,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     } else {
       target.pendingKnownDirectories.clear();
     }
+    target.ignoredDirectoriesLoaded = true;
     if (!this.haveSamePaths(target.ignoredDirectories, ignoredDirectories)) {
       target.ignoredDirectories = ignoredDirectories;
       target.excludedDirectoryMatcher = createPathContainmentMatcher({

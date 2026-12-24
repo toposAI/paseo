@@ -2025,6 +2025,16 @@ describe("fewer automatic git and gh reads", () => {
     service.scheduleRefreshForCwd(REPO_CWD);
     await vi.advanceTimersByTimeAsync(5_000);
     await settle(() => expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(0));
+    await waitForRefreshesToSettle(service);
+
+    // A path inside the folder counts as opening it.
+    running.length = 0;
+    getCheckoutStatus.mockClear();
+    service.scheduleRefreshForCwd(REPO_CWD);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(getCheckoutStatus).not.toHaveBeenCalled();
+    service.markWorkspaceOpened(`${REPO_CWD}/packages/app`);
+    await settle(() => expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(0));
     service.dispose();
   });
 });
