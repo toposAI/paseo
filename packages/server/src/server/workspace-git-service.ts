@@ -85,6 +85,9 @@ import { createWatcherLivenessCanary } from "./watcher-liveness-canary.js";
 
 const WORKSPACE_GIT_WATCH_DEBOUNCE_MS = 1_000;
 const BACKGROUND_GIT_FETCH_INTERVAL_MS = 180_000;
+// Every completed agent shell call reports "state may have changed". The forced forge
+// read behind it spawns several gh processes, so it runs at most once per window.
+export const EXTERNAL_CHANGE_FORGE_COOLDOWN_MS = 30_000;
 const FETCH_METADATA_ECHO_TTL_MS = 5_000;
 export const WORKSPACE_GIT_OBSERVATION_REENSURE_INTERVAL_MS = 60_000;
 const FORGE_PR_STATUS_POLL_FAST_INTERVAL_MS = 20_000;
@@ -442,6 +445,8 @@ interface WorkspaceGitTarget {
   debounceTimer: NodeJS.Timeout | null;
   pendingDebounceRequest: WorkspaceGitRefreshRequest | null;
   observationReensureTimer: NodeJS.Timeout | null;
+  externalChangeTimer: NodeJS.Timeout | null;
+  externalChangePending: boolean;
   forgePrStatusPollSubscription: { unsubscribe: () => void } | null;
   forgePrStatusPollKey: string | null;
   refreshState: WorkspaceGitRefreshState;
@@ -1030,12 +1035,30 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (!target || target.closed) {
       return;
     }
-    this.invalidateForge(normalizedCwd);
+    if (target.externalChangeTimer) {
+      // Local git state stays immediate; the forge read waits for the window to end.
+      target.externalChangePending = true;
+      this.scheduleWorkspaceRefresh(target, { queueIfBusy: true });
+      return;
+    }
+    this.refreshAfterExternalChange(target);
+  }
+
+  private refreshAfterExternalChange(target: WorkspaceGitTarget): void {
+    this.invalidateForge(target.cwd);
     this.scheduleWorkspaceRefresh(target, {
       force: true,
       includeForge: true,
       reason: "external-state-change",
     });
+    target.externalChangeTimer = setTimeout(() => {
+      target.externalChangeTimer = null;
+      if (!target.externalChangePending || target.closed || this.disposed) {
+        return;
+      }
+      target.externalChangePending = false;
+      this.refreshAfterExternalChange(target);
+    }, EXTERNAL_CHANGE_FORGE_COOLDOWN_MS);
   }
 
   /**
@@ -1221,6 +1244,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       debounceTimer: null,
       pendingDebounceRequest: null,
       observationReensureTimer: null,
+      externalChangeTimer: null,
+      externalChangePending: false,
       forgePrStatusPollSubscription: null,
       forgePrStatusPollKey: null,
       refreshState: { status: "idle" },
@@ -3768,6 +3793,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.observationReensureTimer) {
       clearTimeout(target.observationReensureTimer);
       target.observationReensureTimer = null;
+    }
+    if (target.externalChangeTimer) {
+      clearTimeout(target.externalChangeTimer);
+      target.externalChangeTimer = null;
     }
     this.stopForgePrStatusPollForTarget(target);
     target.listeners.clear();

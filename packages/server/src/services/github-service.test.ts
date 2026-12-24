@@ -4782,3 +4782,29 @@ describe("ForgeService", () => {
     ).rejects.toThrow("Unable to resolve GitHub repository for pull request creation");
   });
 });
+
+describe("GitHubService shared gh reads", () => {
+  it("asks auth status once per host and repo view once per repository across checkouts", async () => {
+    const calls: string[] = [];
+    const service = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "acme/repo",
+      runner: async (args) => {
+        calls.push(args.slice(0, 2).join(" "));
+        if (args[1] === "view" && args[0] === "pr") throw noPullRequestError();
+        const stdout = args[0] === "repo" ? '{"owner":{"login":"acme"},"name":"repo"}' : "[]";
+        return { stdout, stderr: "" };
+      },
+    });
+
+    for (const cwd of ["/w/a", "/w/b", "/w/c"]) {
+      await service.isAuthenticated({ cwd });
+      await service.getCurrentPullRequestStatus({ cwd, headRef: cwd.slice(-1) });
+    }
+
+    expect(calls.filter((call) => call === "auth status")).toHaveLength(1);
+    expect(calls.filter((call) => call === "repo view")).toHaveLength(1);
+    expect(calls.filter((call) => call === "pr list")).toHaveLength(3);
+  });
+});

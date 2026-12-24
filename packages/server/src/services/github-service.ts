@@ -130,6 +130,8 @@ const GITHUB_ENV = {
 // (e.g. a stalled network call) fails the same way across every forge.
 const GITHUB_COMMAND_TIMEOUT_MS = 30_000;
 const REPO_HOST_NULL_TTL_MS = 60_000;
+// Owner / fork parent of a repository practically never changes.
+const REPO_VIEW_TTL_MS = 600_000;
 const GIT_ORIGIN_URL_READ_TIMEOUT_MS = 5_000;
 
 const LabelSchema = z.object({
@@ -1165,6 +1167,41 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   const rateLimitResetLoads = new Map<string, Promise<number | null>>();
   let githubPollTimer: NodeJS.Timeout | null = null;
   let api!: GitHubService;
+  // Shared by every checkout of the same host / repository (hundreds of worktrees).
+  const authByHost = new Map<string, { promise: Promise<unknown>; expiresAt: number }>();
+  const repoViewBySlug = new Map<string, { promise: Promise<unknown>; expiresAt: number }>();
+
+  function shared<T>(
+    store: Map<string, { promise: Promise<unknown>; expiresAt: number }>,
+    key: string,
+    sharedTtlMs: number,
+    load: () => Promise<T>,
+  ): Promise<T> {
+    const entry = store.get(key);
+    if (entry && entry.expiresAt > deps.now()) {
+      return entry.promise as Promise<T>;
+    }
+    const next = { promise: load() as Promise<unknown>, expiresAt: Number.POSITIVE_INFINITY };
+    store.set(key, next);
+    next.promise.then(
+      (value) => {
+        // Failures and empty answers are asked again next time.
+        if (value === null) store.delete(key);
+        else next.expiresAt = deps.now() + sharedTtlMs;
+        return undefined;
+      },
+      () => store.delete(key),
+    );
+    return next.promise as Promise<T>;
+  }
+
+  async function readRepoView(cwd: string) {
+    const slug = await resolveRepoSlugCached(cwd);
+    const load = () => getGitHubRepoView({ cwd, run });
+    if (!slug) return load();
+    const host = await resolveRepoHostCached(cwd);
+    return shared(repoViewBySlug, `${host ?? ""}/${slug}`, REPO_VIEW_TTL_MS, load);
+  }
 
   async function cached<T>(params: {
     cwd: string;
@@ -2172,6 +2209,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             headSha: input.headSha,
             headRepositoryOwner: input.headRepositoryOwner,
             run,
+            readRepoView: () => readRepoView(input.cwd),
           });
           return addCurrentPullRequestGithubFacts({ cwd: input.cwd, status, run });
         },
@@ -2549,7 +2587,10 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         readOptions: input,
         load: async () => {
           try {
-            await run(["auth", "status"], { cwd: input.cwd });
+            const host = await resolveRepoHostCached(input.cwd);
+            await shared(authByHost, host ?? "", ttlMs, () =>
+              run(["auth", "status"], { cwd: input.cwd }),
+            );
             return true;
           } catch (error) {
             if (isGitHubAuthenticationError(error)) {
@@ -2965,6 +3006,7 @@ async function resolveCurrentPullRequestView(options: {
   headSha?: string;
   headRepositoryOwner?: string;
   run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
+  readRepoView: () => ReturnType<typeof getGitHubRepoView>;
 }): Promise<CurrentPullRequestStatus | null> {
   const viewCandidate = await tryCurrentPullRequestView(options);
   const viewMatch = viewCandidate
@@ -2982,7 +3024,7 @@ async function resolveCurrentPullRequestView(options: {
   let headRepositoryOwner = options.headRepositoryOwner;
 
   if (!headRepositoryOwner) {
-    const repo = await getGitHubRepoView(options);
+    const repo = await options.readRepoView();
     const forkOwner = repo?.owner?.login;
     const parentOwner = repo?.parent?.owner?.login;
     const parentName = repo?.parent?.name;

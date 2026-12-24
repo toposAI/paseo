@@ -1920,3 +1920,42 @@ describe("WorkspaceGitServiceImpl", () => {
     service.dispose();
   });
 });
+
+describe("external state change bursts", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("reads the forge immediately, then at most once per cooldown per workspace", async () => {
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const service = createService({ getPullRequestStatus });
+    const cwds = Array.from({ length: 20 }, (_, index) => `${REPO_CWD}-burst-${index}`);
+    for (const cwd of cwds) {
+      service.registerWorkspace({ cwd }, vi.fn());
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    await waitForRefreshesToSettle(service);
+    getPullRequestStatus.mockClear();
+
+    for (const cwd of cwds) service.onWorkspaceStateMayHaveChanged(cwd);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await waitForRefreshesToSettle(service);
+    expect(getPullRequestStatus).toHaveBeenCalledTimes(20);
+
+    // One agent shell call per workspace every 5 seconds for the rest of the minute.
+    for (let step = 0; step < 11; step += 1) {
+      await vi.advanceTimersByTimeAsync(4_000);
+      for (const cwd of cwds) service.onWorkspaceStateMayHaveChanged(cwd);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitForRefreshesToSettle(service);
+    }
+    console.log(`forge reads for 240 reports: ${getPullRequestStatus.mock.calls.length}`);
+    expect(getPullRequestStatus.mock.calls.length).toBeLessThanOrEqual(60);
+
+    service.dispose();
+  });
+});
