@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { LRUCache } from "lru-cache";
 import { CheckoutDiffCache } from "./checkout-diff-cache.js";
 import pLimit from "p-limit";
@@ -88,6 +88,15 @@ const BACKGROUND_GIT_FETCH_INTERVAL_MS = 180_000;
 // Every completed agent shell call reports "state may have changed". The forced forge
 // read behind it spawns several gh processes, so it runs at most once per window.
 export const EXTERNAL_CHANGE_FORGE_COOLDOWN_MS = 30_000;
+// A folder stays "open" this long after the last sign that someone is looking at it.
+export const WORKSPACE_OPENED_TTL_MS = 10 * 60_000;
+// Refresh reasons that come from a person asking for PR state, honoured even
+// when automatic PR checks are off.
+const EXPLICIT_FORGE_REFRESH_REASONS: ReadonlySet<string> = new Set([
+  "manual-refresh",
+  "merge-pr-validation",
+  "auto-merge-validation",
+]);
 const FETCH_METADATA_ECHO_TTL_MS = 5_000;
 export const WORKSPACE_GIT_OBSERVATION_REENSURE_INTERVAL_MS = 60_000;
 const FORGE_PR_STATUS_POLL_FAST_INTERVAL_MS = 20_000;
@@ -260,6 +269,8 @@ export interface WorkspaceGitService {
   ): Promise<{ repoRoot: string | null; unsubscribe: () => void }>;
   scheduleRefreshForCwd(cwd: string): void;
   onWorkspaceStateMayHaveChanged(cwd: string): void;
+  /** Someone is looking at this folder: run whatever was put off while it was idle. */
+  markWorkspaceOpened?(cwd: string): void;
   invalidateForge(cwd: string): void;
   getMetrics(): WorkspaceGitServiceMetrics;
   dispose(): Promise<void>;
@@ -415,6 +426,13 @@ interface WorkspaceGitServiceDependencies {
 }
 
 interface WorkspaceGitServiceOptions {
+  /** Poll and re-read PR state without being asked. Defaults to true. */
+  forgeAutoRefresh?: boolean;
+  /**
+   * Working directories of running agents. When given, watcher-driven refreshes
+   * of folders that are neither running nor open wait until they are.
+   */
+  listRunningAgentCwds?: () => Iterable<string>;
   logger: pino.Logger;
   paseoHome: string;
   worktreesRoot?: string;
@@ -447,6 +465,8 @@ interface WorkspaceGitTarget {
   observationReensureTimer: NodeJS.Timeout | null;
   externalChangeTimer: NodeJS.Timeout | null;
   externalChangePending: boolean;
+  openedUntilMs: number;
+  deferredRequest: WorkspaceGitRefreshRequest | null;
   forgePrStatusPollSubscription: { unsubscribe: () => void } | null;
   forgePrStatusPollKey: string | null;
   refreshState: WorkspaceGitRefreshState;
@@ -509,6 +529,9 @@ interface WorkingTreeWatchTarget {
   appliedIgnoreList: string[];
   ignoredDirectoriesRefreshPromise: Promise<void> | null;
   ignoredDirectoriesRefreshRequested: boolean;
+  // Set when a re-read was skipped because no folder using this root was in use.
+  ignoreRefreshDeferred?: boolean;
+  ignoredDirectoriesLoaded?: boolean;
   // Bounded two ways so a long-lived daemon over a churning tree cannot grow
   // this without limit: `removeDeletedKnownDirectories` drops an entry (and
   // anything nested under it) once its own path is reported deleted, and
@@ -612,6 +635,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly logger: pino.Logger;
   private readonly paseoHome: string;
   private readonly worktreesRoot: string | undefined;
+  private readonly forgeAutoRefresh: boolean;
+  private readonly listRunningAgentCwds: (() => Iterable<string>) | null;
   private readonly fileObserver: FileObserver;
   private readonly deps: WorkspaceGitServiceDependencies;
   private readonly forgeResolver: ForgeResolver;
@@ -663,6 +688,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.logger = options.logger.child({ module: "workspace-git-service" });
     this.paseoHome = options.paseoHome;
     this.worktreesRoot = options.worktreesRoot;
+    this.forgeAutoRefresh = options.forgeAutoRefresh ?? true;
+    this.listRunningAgentCwds = options.listRunningAgentCwds ?? null;
     this.fileObserver = options.fileObserver ?? createFileObserver();
     this.deps = resolveWorkspaceGitServiceDeps(
       this.fileObserver.subscribe.bind(this.fileObserver),
@@ -1010,6 +1037,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     cwd = resolve(cwd);
     const target = await this.ensureWorkingTreeWatchTarget(cwd);
     target.listeners.add(onChange);
+    for (const workspaceKey of target.workspaceKeys) this.markWorkspaceOpened(workspaceKey);
 
     return {
       repoRoot: target.repoRoot,
@@ -1035,6 +1063,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (!target || target.closed) {
       return;
     }
+    if (!this.forgeAutoRefresh) {
+      this.scheduleWorkspaceRefresh(target, { queueIfBusy: true });
+      return;
+    }
     if (target.externalChangeTimer) {
       // Local git state stays immediate; the forge read waits for the window to end.
       target.externalChangePending = true;
@@ -1042,6 +1074,63 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     this.refreshAfterExternalChange(target);
+  }
+
+  markWorkspaceOpened(cwd: string): void {
+    if (this.disposed) {
+      return;
+    }
+    const target = this.workspaceTargets.get(resolve(cwd));
+    if (!target || target.closed) {
+      return;
+    }
+    target.openedUntilMs = this.deps.now().getTime() + WORKSPACE_OPENED_TTL_MS;
+    const workingTreeTarget = this.getWorkingTreeWatchTargetForWorkspace(target);
+    if (workingTreeTarget?.ignoreRefreshDeferred) {
+      workingTreeTarget.ignoreRefreshDeferred = false;
+      void this.refreshWorkingTreeIgnoredDirectories(workingTreeTarget);
+    }
+    const deferred = target.deferredRequest;
+    if (deferred) {
+      target.deferredRequest = null;
+      // It was already put off once: do not let the throttle drop it.
+      void this.refreshWorkspaceTarget(target, { ...deferred, queueIfBusy: true });
+    }
+  }
+
+  private isWorkspaceInUse(target: WorkspaceGitTarget): boolean {
+    if (!this.listRunningAgentCwds || target.openedUntilMs > this.deps.now().getTime()) {
+      return true;
+    }
+    const workingTreeTarget = this.getWorkingTreeWatchTargetForWorkspace(target);
+    if (workingTreeTarget && workingTreeTarget.listeners.size > 0) {
+      return true;
+    }
+    for (const agentCwd of this.listRunningAgentCwds()) {
+      const running = resolve(agentCwd);
+      if (running === target.cwd || running.startsWith(`${target.cwd}${sep}`)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Runs a refresh nobody asked for, or keeps it until the folder is in use. */
+  private refreshOrDefer(
+    target: WorkspaceGitTarget,
+    request: WorkspaceGitRefreshRequest,
+  ): Promise<void> {
+    if (target.latestSnapshot && !this.isWorkspaceInUse(target)) {
+      target.deferredRequest = this.mergeRefreshRequests(target.deferredRequest, request);
+      return Promise.resolve();
+    }
+    const merged = this.mergeRefreshRequests(target.deferredRequest, request);
+    target.deferredRequest = null;
+    return this.refreshWorkspaceTarget(target, merged);
+  }
+
+  private allowsForge(includeForge: boolean, reason: string): boolean {
+    return includeForge && (this.forgeAutoRefresh || EXPLICIT_FORGE_REFRESH_REASONS.has(reason));
   }
 
   private refreshAfterExternalChange(target: WorkspaceGitTarget): void {
@@ -1246,6 +1335,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       observationReensureTimer: null,
       externalChangeTimer: null,
       externalChangePending: false,
+      openedUntilMs: 0,
+      deferredRequest: null,
       forgePrStatusPollSubscription: null,
       forgePrStatusPollKey: null,
       refreshState: { status: "idle" },
@@ -1278,7 +1369,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         force: false,
         refreshStructure: true,
         refreshWorktree: true,
-        includeForge: true,
+        includeForge: this.forgeAutoRefresh,
         reason: "initial",
         notify: true,
         queueIfBusy: false,
@@ -1680,7 +1771,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           if (!workspaceTarget) {
             return;
           }
-          await this.refreshWorkspaceTarget(workspaceTarget, {
+          await this.refreshOrDefer(workspaceTarget, {
             force: false,
             refreshStructure: target.repoRoot === null,
             refreshWorktree: true,
@@ -2021,6 +2112,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.closed || target.repoRoot === null) {
       return Promise.resolve();
     }
+    // The first read is needed to build the watcher's exclusions; later ones can wait.
+    if (target.ignoredDirectoriesLoaded && !this.isWorkingTreeInUse(target)) {
+      target.ignoreRefreshDeferred = true;
+      return Promise.resolve();
+    }
+    target.ignoredDirectoriesLoaded = true;
     target.ignoredDirectoriesRefreshRequested = true;
     if (target.ignoredDirectoriesRefreshPromise) {
       return target.ignoredDirectoriesRefreshPromise;
@@ -2045,6 +2142,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     });
     target.ignoredDirectoriesRefreshPromise = refreshPromise;
     return refreshPromise;
+  }
+
+  private isWorkingTreeInUse(target: WorkingTreeWatchTarget): boolean {
+    if (target.listeners.size > 0 || target.workspaceKeys.size === 0) {
+      return true;
+    }
+    return [...target.workspaceKeys].some((key) => {
+      const workspaceTarget = this.workspaceTargets.get(key);
+      return workspaceTarget !== undefined && this.isWorkspaceInUse(workspaceTarget);
+    });
   }
 
   private async replaceWorkingTreeIgnoredDirectories(
@@ -2753,7 +2860,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           if (workingTreeTarget) {
             workingTreeTargets.add(workingTreeTarget);
           }
-          await this.refreshWorkspaceTarget(workspaceTarget, {
+          await this.refreshOrDefer(workspaceTarget, {
             force: false,
             refreshStructure: true,
             refreshWorktree: true,
@@ -2808,7 +2915,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       const merged = target.pendingDebounceRequest;
       target.pendingDebounceRequest = null;
       if (merged) {
-        void this.refreshWorkspaceTarget(target, merged);
+        void this.refreshOrDefer(target, merged);
       }
     }, WORKSPACE_GIT_WATCH_DEBOUNCE_MS);
   }
@@ -2836,7 +2943,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private updateForgePrStatusPollForTarget(target: WorkspaceGitTarget): void {
-    if (target.listeners.size === 0) {
+    if (!this.forgeAutoRefresh || target.listeners.size === 0) {
       this.stopForgePrStatusPollForTarget(target);
       return;
     }
@@ -3153,7 +3260,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       force,
       refreshStructure: true,
       refreshWorktree: true,
-      includeForge: options?.includeForge ?? true,
+      includeForge: this.allowsForge(
+        options?.includeForge ?? true,
+        options?.reason ?? defaultReason,
+      ),
       reason: options?.reason ?? defaultReason,
       notify,
       queueIfBusy: false,
@@ -3181,7 +3291,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       force: options?.force === true,
       refreshStructure: scope !== "worktree" && scope !== "refs",
       refreshWorktree: scope !== "structure" && scope !== "refs",
-      includeForge: options?.includeForge ?? false,
+      includeForge: this.allowsForge(options?.includeForge ?? false, options?.reason ?? "watch"),
       emitUnchanged: options?.emitUnchanged,
       reason: options?.reason ?? "watch",
       notify: true,

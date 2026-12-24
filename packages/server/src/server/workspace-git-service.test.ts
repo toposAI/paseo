@@ -303,7 +303,10 @@ function buildDefaultTestServiceDeps() {
   };
 }
 
-function createService(options?: CreateServiceTestOptions) {
+function createService(
+  options?: CreateServiceTestOptions,
+  serviceOptions?: { forgeAutoRefresh?: boolean; listRunningAgentCwds?: () => string[] },
+) {
   const deps = { ...buildDefaultTestServiceDeps(), ...options };
   deps.getCheckoutWorktreeState =
     options?.getCheckoutWorktreeState ??
@@ -321,6 +324,7 @@ function createService(options?: CreateServiceTestOptions) {
     logger: createLogger() as unknown as pino.Logger,
     paseoHome: "/tmp/paseo-test",
     deps,
+    ...serviceOptions,
   });
 }
 
@@ -1964,5 +1968,63 @@ describe("external state change bursts", () => {
     service.dispose();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(getPullRequestStatus).toHaveBeenCalledTimes(afterWindow);
+  });
+});
+
+describe("fewer automatic git and gh reads", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("never reads the forge unasked when automatic PR checks are off", async () => {
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const service = createService({ getPullRequestStatus }, { forgeAutoRefresh: false });
+    service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    await vi.advanceTimersByTimeAsync(5_000);
+    await waitForRefreshesToSettle(service);
+    service.onWorkspaceStateMayHaveChanged(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { force: true, reason: "open_project" });
+    await vi.advanceTimersByTimeAsync(600_000);
+    await waitForRefreshesToSettle(service);
+    expect(getPullRequestStatus).not.toHaveBeenCalled();
+
+    await service.getSnapshot(REPO_CWD, { force: true, reason: "manual-refresh" });
+    expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
+    service.dispose();
+  });
+
+  test("holds refreshes of an idle folder until it is opened or an agent runs in it", async () => {
+    const running: string[] = [];
+    const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
+    const service = createService(
+      { getCheckoutStatus, now: () => new Date(Date.now()) },
+      { forgeAutoRefresh: false, listRunningAgentCwds: () => running },
+    );
+    service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    await vi.advanceTimersByTimeAsync(5_000);
+    await waitForRefreshesToSettle(service);
+    getCheckoutStatus.mockClear();
+
+    service.scheduleRefreshForCwd(REPO_CWD);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await waitForRefreshesToSettle(service);
+    expect(getCheckoutStatus).not.toHaveBeenCalled();
+
+    service.markWorkspaceOpened(REPO_CWD);
+    await settle(() => expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(0));
+    await waitForRefreshesToSettle(service);
+
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    await waitForRefreshesToSettle(service);
+    getCheckoutStatus.mockClear();
+    running.push(REPO_CWD);
+    service.scheduleRefreshForCwd(REPO_CWD);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await settle(() => expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(0));
+    service.dispose();
   });
 });

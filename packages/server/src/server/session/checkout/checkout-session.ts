@@ -236,6 +236,7 @@ export class CheckoutSession {
   async handleStatusRequest(msg: CheckoutStatusRequest): Promise<void> {
     const { cwd, requestId } = msg;
     const resolvedCwd = expandTilde(cwd);
+    this.workspaceGitService.markWorkspaceOpened?.(resolvedCwd);
 
     try {
       const snapshot = await this.workspaceGitService.getSnapshot(resolvedCwd);
@@ -423,6 +424,7 @@ export class CheckoutSession {
     msg: SubscribeCheckoutDiffRequest,
     ownership: SessionDelivery,
   ): Promise<void> {
+    this.workspaceGitService.markWorkspaceOpened?.(expandTilde(msg.cwd));
     let bootstrap: Promise<CheckoutDiffSubscription> | undefined;
     const owner = ownership.begin(
       "diffs",

@@ -349,6 +349,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     getCheckout: vi.fn(),
     getCheckoutDiff: vi.fn(),
     getSnapshot: vi.fn(),
+    markWorkspaceOpened: vi.fn(),
     suggestBranchesForCwd: vi.fn(),
     listStashes: vi.fn(),
     peekSnapshot: vi.fn(),

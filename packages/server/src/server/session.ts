@@ -5021,6 +5021,12 @@ export class Session {
     const appVisibilityChangedAt = msg.appVisibilityChangedAt
       ? new Date(msg.appVisibilityChangedAt)
       : new Date(msg.lastActivityAt);
+    const focusedCwd = msg.focusedAgentId
+      ? this.agentManager.getAgent(msg.focusedAgentId)?.cwd
+      : undefined;
+    if (focusedCwd && msg.appVisible) {
+      this.workspaceGitService.markWorkspaceOpened?.(focusedCwd);
+    }
     const metadata = this.currentClientMetadata();
     metadata.activity = {
       deviceType: msg.deviceType,

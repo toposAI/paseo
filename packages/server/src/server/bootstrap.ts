@@ -419,6 +419,7 @@ export interface PaseoDaemonConfig {
     maxProcessConcurrency: number;
   };
   autoArchiveAfterMerge?: boolean;
+  forgeAutoRefresh?: boolean;
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
   terminalProfiles?: TerminalProfile[];
@@ -591,12 +592,16 @@ function createInitialMutableDaemonConfig(config: PaseoDaemonConfig): MutableDae
   return initialConfig;
 }
 
+function applyGitProcessPolicy(config: PaseoDaemonConfig): void {
+  configureGitProcessPolicy(config.git ?? resolveGitProcessPolicy({ env: process.env }));
+}
+
 export async function createPaseoDaemon(
   config: PaseoDaemonConfig,
   rootLogger: Logger,
   dependencies: PaseoDaemonDependencies = {},
 ): Promise<PaseoDaemon> {
-  configureGitProcessPolicy(config.git ?? resolveGitProcessPolicy({ env: process.env }));
+  applyGitProcessPolicy(config);
   const logger = rootLogger.child({ module: "bootstrap" });
   const obsoleteTimelineDirectory = path.join(config.paseoHome, "agent-timelines");
   await rm(obsoleteTimelineDirectory, { recursive: true, force: true }).catch((error) => {
@@ -954,8 +959,12 @@ export async function createPaseoDaemon(
     workspaceRegistry,
   });
   const github = createGitHubService();
+  // Filled in once the agent manager exists.
+  let listRunningAgentCwds = (): string[] => [];
   const workspaceGitService = new WorkspaceGitServiceImpl({
     logger,
+    forgeAutoRefresh: config.forgeAutoRefresh,
+    listRunningAgentCwds: () => listRunningAgentCwds(),
     paseoHome: config.paseoHome,
     worktreesRoot: config.worktreesRoot,
     deps: {
@@ -1018,6 +1027,11 @@ export async function createPaseoDaemon(
       resolvePaseoToolPolicy(provider, daemonConfigStore.get().providers),
     logger,
   });
+  listRunningAgentCwds = () =>
+    agentManager
+      .listAgents({ includeInternal: true })
+      .filter((agent) => agent.lifecycle === "running" || agent.lifecycle === "initializing")
+      .map((agent) => agent.cwd);
   const syncPluginProviders = () => {
     agentManager.updateProviderRegistry(
       providerSnapshotManager.replacePluginProviders(pluginRuntime.getProviderRegistrations()),

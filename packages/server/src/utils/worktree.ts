@@ -1086,7 +1086,49 @@ async function isRegisteredGitWorktree(
     );
     return registration.contains(candidate);
   }
-  const { entries } = await readGitWorktreeEntries(candidate);
+  const commonDir = options?.knownGitCommonDir ?? (await getGitCommonDir(candidate));
+  return (
+    (await isListedWorktree(candidate, await readSharedWorktreeEntries(candidate, commonDir))) ||
+    // A miss may be a worktree added a moment ago: read once more before saying no.
+    (await isListedWorktree(candidate, await readSharedWorktreeEntries(candidate, commonDir, true)))
+  );
+}
+
+const SHARED_WORKTREE_LIST_TTL_MS = 10 * 60_000;
+const sharedWorktreeLists = new Map<
+  string,
+  { stamp: number; expiresAtMs: number; entries: Promise<ParsedWorktreeEntry[]> }
+>();
+
+// One `git worktree list` per repository, reused until git adds or removes a
+// worktree (which changes the mtime of `<common dir>/worktrees`).
+async function readSharedWorktreeEntries(
+  cwd: string,
+  gitCommonDir: string,
+  fresh = false,
+): Promise<ParsedWorktreeEntry[]> {
+  const commonDir = resolve(cwd, gitCommonDir);
+  const stamp = await stat(join(commonDir, "worktrees")).then(
+    (stats) => stats.mtimeMs,
+    () => 0,
+  );
+  const cached = sharedWorktreeLists.get(commonDir);
+  if (!fresh && cached && cached.stamp === stamp && cached.expiresAtMs > Date.now()) {
+    return cached.entries;
+  }
+  const entries = readGitWorktreeEntries(cwd).then((result) => result.entries);
+  const record = { stamp, expiresAtMs: Date.now() + SHARED_WORKTREE_LIST_TTL_MS, entries };
+  sharedWorktreeLists.set(commonDir, record);
+  entries.catch(() => {
+    if (sharedWorktreeLists.get(commonDir) === record) sharedWorktreeLists.delete(commonDir);
+  });
+  return entries;
+}
+
+async function isListedWorktree(
+  candidate: string,
+  entries: ParsedWorktreeEntry[],
+): Promise<boolean> {
   const matcher = createPathContainmentMatcher({
     roots: await ownershipPathVariants(candidate),
     compareAsWindows: process.platform === "win32",
