@@ -1953,9 +1953,16 @@ describe("external state change bursts", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       await waitForRefreshesToSettle(service);
     }
-    console.log(`forge reads for 240 reports: ${getPullRequestStatus.mock.calls.length}`);
-    expect(getPullRequestStatus.mock.calls.length).toBeLessThanOrEqual(60);
+    // 240 reports: one leading read per workspace plus one at the end of the first window.
+    expect(getPullRequestStatus).toHaveBeenCalledTimes(40);
 
+    // Reports merged inside a window are still read when it ends, and dispose drops the timers.
+    await vi.advanceTimersByTimeAsync(10_000);
+    await waitForRefreshesToSettle(service);
+    const afterWindow = getPullRequestStatus.mock.calls.length;
+    expect(afterWindow).toBeGreaterThan(40);
     service.dispose();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getPullRequestStatus).toHaveBeenCalledTimes(afterWindow);
   });
 });
