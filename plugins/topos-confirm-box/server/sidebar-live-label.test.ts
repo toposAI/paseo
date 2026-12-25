@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { SidebarNote } from "../shared/notes.js";
 import { buildUpperRows, countStatusLabels } from "../shared/sidebar-rows.js";
-import { applyOpenCards, applyStateDots, dropStoppedDoneHeadings } from "./agent-state-dots.js";
+import {
+  applyOpenCards,
+  applyStateDots,
+  cardReadOf,
+  dropStoppedDoneHeadings,
+  liveStatusById,
+} from "./agent-state-dots.js";
 import { normalizeChildThreads } from "./child-threads.js";
 import { findMismatches } from "./sidebar-mismatch.js";
 
@@ -152,4 +158,113 @@ test("突き合わせ: 食い違いと出ていない動作中の行を数える
   assert.equal(r.mismatches.length, 2);
   assert.equal(r.unknown, 1);
   assert.equal(r.compared, 1);
+});
+
+// ---- 出口レビュー round1 指摘2・4・5(札の不明・同じ優先・閉じた判断待ち) ----
+
+test("カードを読めなかった時の判定: 例外・時間切れ(前回も無い)・Vault 読めず は不明", () => {
+  assert.equal(cardReadOf(null, []).unknown, true); // 例外
+  assert.equal(cardReadOf({ items: [], known: false, vaultUnreadable: false }, []).unknown, true); // 時間切れ
+  assert.equal(cardReadOf({ items: [], known: true, vaultUnreadable: true }, []).unknown, true); // Vault 読めず
+});
+
+test("一部のノートだけ読めず(skipped)は不明にしない。時間切れで前回の一覧があれば known のまま使う", () => {
+  // skipped は collect 側で sources の ok を偽にするだけ(vaultUnreadable は立たない)
+  assert.equal(cardReadOf({ items: [], known: true, vaultUnreadable: false }, []).unknown, false);
+  // 時間切れで前回の一覧を返した時は known: true(中身は前回の一覧)
+  const got = { items: [] as never[], known: true, vaultUnreadable: false };
+  assert.equal(cardReadOf(got, []).unknown, false);
+});
+
+test("不明でも、読めた分に当の行の未回答カードがあれば判断待ち", () => {
+  const rows = normalizeChildThreads({
+    threads: [{ agent_id: "a", status: "実装中" }],
+  });
+  const [t] = applyOpenCards(
+    applyStateDots(rows, new Map([["a", "done" as const]])),
+    [
+      {
+        id: "x",
+        kind: "permit",
+        state: "new",
+        threadRef: { kind: "paseo_agent", id: "a" },
+      } as never,
+    ],
+    true,
+  );
+  assert.equal(t.hasOpenCard, true);
+  assert.equal(buildUpperRows([t], new Map())[0].statusLabel, "判断待ち");
+});
+
+test("不明でカードが見つからない: 元の「判断待ち」は残し、「実装中」「待機中」は待機中", () => {
+  const rows = normalizeChildThreads({
+    threads: [
+      { agent_id: "a", status: "ユーザー判断待ち" },
+      { agent_id: "b", status: "実装中" },
+      { agent_id: "c", status: "完了" },
+    ],
+  });
+  const stopped = applyOpenCards(
+    applyStateDots(
+      rows,
+      new Map([
+        ["a", "done" as const],
+        ["b", "done" as const],
+      ]),
+    ),
+    [],
+    true,
+  );
+  const label = (id: string) =>
+    buildUpperRows(stopped, new Map()).find((r) => r.thread.agentId === id)?.statusLabel;
+  assert.equal(label("a"), "判断待ち");
+  assert.equal(label("b"), "待機中");
+  // 動いていれば不明でも実装中
+  const running = applyOpenCards(
+    applyStateDots(rows, new Map([["b", "running" as const]])),
+    [],
+    true,
+  );
+  assert.equal(
+    buildUpperRows(running, new Map()).find((r) => r.thread.agentId === "b")?.statusLabel,
+    "実装中",
+  );
+});
+
+test("閉じた判断待ち: カードが無ければ「終了」、あれば「判断待ち」(点と機械状態は同じ一覧から)", () => {
+  const rows = normalizeChildThreads({
+    threads: [
+      { agent_id: "a", status: "ユーザー判断待ち" },
+      { agent_id: "b", status: "ユーザー判断待ち" },
+    ],
+  });
+  // 機械状態 closed は liveStatusById(同じ一覧)から。点は done。
+  const live = liveStatusById([
+    { id: "a", status: "closed" },
+    { id: "b", status: "closed" },
+  ]);
+  const dotted = applyStateDots(
+    rows,
+    new Map([
+      ["a", "done" as const],
+      ["b", "done" as const],
+    ]),
+    live,
+  );
+  const withCard = applyOpenCards(dotted, [
+    { id: "x", kind: "permit", state: "new", threadRef: { kind: "paseo_agent", id: "b" } } as never,
+  ]);
+  const out = buildUpperRows(withCard, new Map());
+  assert.deepEqual(out.map((r) => [r.thread.agentId, r.statusLabel]).sort(), [
+    ["a", "終了"],
+    ["b", "判断待ち"],
+  ]);
+});
+
+test("同じ id が2回来たら後ろの一覧が勝つ(点と機械状態を同じ優先で決める)", () => {
+  const live = liveStatusById([
+    { id: "a", status: "running" },
+    { id: "a", status: "closed" },
+  ]);
+  assert.equal(live.get("a"), "closed");
 });

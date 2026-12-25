@@ -48,6 +48,11 @@ export const ChildThreadSchema = z.object({
   /** このスレ宛ての未回答カードが確認箱にある(止まっている行の札を「判断待ち」にする)。 */
   hasOpenCard: z.boolean().optional(),
   /**
+   * 未回答カードを読めなかった(有る/無い/不明の「不明」。`hasOpenCard` が無いとき)。
+   * 不明の行は札を「待機中」と決めつけず、元の「判断待ち」を残す(サーバーが載せる)。
+   */
+  cardUnknown: z.boolean().optional(),
+  /**
    * 完了箱C(完了報告の窓口)の行だけが持つ「新しい報告をまだ読んでいない」印
    * (`server/window-unread.ts`。2026-10-26 ユーザー依頼)。未指定は「未読でない/対象外」。
    * 既読の判定は Paseo の attention(読むと消える)をそのまま使う。

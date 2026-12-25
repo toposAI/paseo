@@ -62,12 +62,31 @@ export function applyStateDots(
   });
 }
 
-/** 未回答の判断カード(承認待ちを含む)があるスレの行に印を付ける。 */
+/**
+ * サイドバーが札に使う未回答カードの読み方。`got` は `collectCached` の結果(取れなければ null)。
+ * - 取得が例外・時間切れで前回の一覧も無い(`known` が偽)→ 不明。読めた分は箱の分だけ。
+ * - Vault の判断ノートを読めない(`vaultUnreadable`)→ 不明。読めた分(`items`)は使う。
+ * - 一部のノートだけ読めない(skipped)は不明にしない(一覧の出所の印だけ残る)。
+ */
+export function cardReadOf(
+  got: { items: readonly ConfirmBoxItem[]; known: boolean; vaultUnreadable: boolean } | null,
+  boxItems: readonly ConfirmBoxItem[],
+): { items: readonly ConfirmBoxItem[]; unknown: boolean } {
+  if (got === null || !got.known) return { items: boxItems, unknown: true };
+  return { items: got.items, unknown: got.vaultUnreadable };
+}
+
+/**
+ * 未回答の判断カード(承認待ちを含む)があるスレの行に印を付ける。
+ * カードが読めない(`unknown`)行には「不明」の印を付ける(札を決めつけない)。
+ */
 export function applyOpenCards(
   rows: readonly ChildThread[],
   items: readonly ConfirmBoxItem[],
+  unknown = false,
 ): ChildThread[] {
   // 実際のカードは `threadId` が無く `threadRef`(投函元)を持つ。親が投函したカードは親に付く。
+  // 印はカードの threadId か投函元の行だけに付く(仕様。親が投函して子が止まった件は確認箱を正とし、子の行には付けない)。
   const ids = new Set(
     items
       .filter(isJudgmentOpen)
@@ -75,7 +94,10 @@ export function applyOpenCards(
         (i) => i.threadId ?? (i.threadRef?.kind === "paseo_agent" ? i.threadRef.id : null) ?? "",
       ),
   );
-  return rows.map((t) => (ids.has(t.agentId) ? { ...t, hasOpenCard: true } : t));
+  return rows.map((t) => {
+    if (ids.has(t.agentId)) return { ...t, hasOpenCard: true };
+    return unknown ? { ...t, cardUnknown: true } : t;
+  });
 }
 
 /** 完了した見出しの親は、動いている(承認待ちを含む)ときとピン止めのときだけ行に残す。 */

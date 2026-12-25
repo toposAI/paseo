@@ -187,10 +187,12 @@ import { listAllAgents } from "./server/agent-pages.js";
 import {
   applyOpenCards,
   applyStateDots,
+  cardReadOf,
   dropStoppedDoneHeadings,
   liveStatusById,
   stateDotsById,
 } from "./server/agent-state-dots.js";
+import { withTimeout } from "./server/collect-timeout.js";
 import { writeSidebarSnapshot } from "./server/sidebar-snapshot.js";
 import {
   dropFinishedClosedRows,
@@ -424,9 +426,12 @@ export default function contribute(server: PluginServerContext) {
     const { dir: readDir } = read;
     let items = read.items;
     const sources = [...read.sources];
+    // Vault の判断ノートを読めなかったか(`sources` の ok は一部のノートだけ読めない場合も偽になるので、別に持つ)。
+    let vaultUnreadable = false;
     // --- 判断項目の出所は Vault の判断ノートに一本化する(箱側の旧 judgment 行は隠すだけ)
     if (vaultSourceEnabled()) {
       const vault = await readVaultDecisionsAsync();
+      vaultUnreadable = vault.error !== null;
       items = applyVaultSource(
         items,
         vault.items,
@@ -520,6 +525,7 @@ export default function contribute(server: PluginServerContext) {
       generatedAt: now,
       ufcMarks,
       cardMarks,
+      vaultUnreadable,
     };
   }
 
@@ -628,49 +634,67 @@ export default function contribute(server: PluginServerContext) {
   /** 前回うまく組めた一覧。組み立てが時間切れのときは古い方を出し、画面を固めない。 */
   let lastGoodCollect: CollectResult | null = null;
   const COLLECT_TIMEOUT_MS = 10_000;
+  /** サイドバーの一覧は画面を待たせない。カードの組み立てがこれを超えたら前回の一覧か「不明」で進む。 */
+  const SIDEBAR_COLLECT_TIMEOUT_MS = 1_500;
 
-  async function collectCached(ctx: {
-    paseo: { agents: { list(): Promise<{ entries: { agent: PermitAgentLike }[] }> } };
-  }): Promise<CollectResult> {
+  /**
+   * `collect` を時間切れつきで引く。`known` が偽は「時間切れで前回の一覧も無い」(返す中身は空)。
+   * 時間切れの後も組み立ては裏で続く(stampedCache の単一飛行で二重には走らない)。
+   */
+  async function collectCachedMark(
+    ctx: {
+      paseo: { agents: { list(): Promise<{ entries: { agent: PermitAgentLike }[] }> } };
+    },
+    timeoutMs = COLLECT_TIMEOUT_MS,
+  ): Promise<{ out: CollectResult; known: boolean }> {
     try {
       listedAgents = await ctx.paseo.agents.list();
     } catch (error) {
       listedAgents = error as Error;
     }
     const dir = resolveConfirmBoxDir();
-    const built = Promise.race([
-      collectStore.get(dir),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), COLLECT_TIMEOUT_MS)),
-    ]);
-    const out = await built;
+    const out = await withTimeout(collectStore.get(dir), timeoutMs);
     if (out) {
       lastGoodCollect = out;
-      return out;
+      return { out, known: true };
     }
     // 時間切れ(Vault のストレージが固まる等)。デーモンの30秒打ち切りまで待たせず、
-    // 前回の内容か「読めなかった」理由つきの空を返す。固まった組み立ては裏で続くが、
-    // stampedCache の単一飛行で二重には走らない。
-    if (lastGoodCollect) return lastGoodCollect;
+    // 前回の内容か「読めなかった」理由つきの空を返す。
+    if (lastGoodCollect) return { out: lastGoodCollect, known: true };
     return {
-      items: [],
-      sources: [
-        {
-          id: "pending",
-          label: "Vault判断ノート",
-          ok: false,
-          detail: "判断ノートを読めませんでした(応答時間が上限を超えました)",
-          count: 0,
-        },
-      ],
-      dir,
-      generatedAt: Date.now(),
-      ufcMarks: {},
-      cardMarks: {},
+      out: {
+        items: [],
+        sources: [
+          {
+            id: "pending",
+            label: "Vault判断ノート",
+            ok: false,
+            detail: "判断ノートを読めませんでした(応答時間が上限を超えました)",
+            count: 0,
+          },
+        ],
+        dir,
+        generatedAt: Date.now(),
+        ufcMarks: {},
+        cardMarks: {},
+        vaultUnreadable: false,
+      },
+      known: false,
     };
   }
 
+  async function collectCached(
+    ctx: {
+      paseo: { agents: { list(): Promise<{ entries: { agent: PermitAgentLike }[] }> } };
+    },
+    timeoutMs = COLLECT_TIMEOUT_MS,
+  ): Promise<CollectResult> {
+    return (await collectCachedMark(ctx, timeoutMs)).out;
+  }
+
   server.handle(confirmBoxListRpc, async (_input, ctx) => {
-    const out = await collectCached(ctx);
+    // `vaultUnreadable` は内部の印(サイドバーの札用)。画面との契約には載せない。
+    const { vaultUnreadable: _vaultUnreadable, ...out } = await collectCached(ctx);
     // 一覧の各行へ渡す「カードが出せる」印。バッジの総数と同じ Python `answerable` の答え(1か所)。
     // 数えられなければ null(印を出さない=一覧は従来どおり)。
     const { answerableIds, chatConclusions } = await computeBadge(
@@ -827,19 +851,34 @@ export default function contribute(server: PluginServerContext) {
       // `pendingPermissions` と `attentionReason` が要るため**実時間の一覧からここで決める**
       // (`server/agent-state-dots.ts`)。一覧に居ない行は null(点を出さない=推測しない)。
       // 入力は全ページの一覧と、アーカイブ済みを含む1ページ目の一覧(アーカイブ済みは判定側で落とす)。
+      // 点と機械状態は同じ優先(後に引いた一覧が勝つ)で決める。
       threads = applyStateDots(
         threads,
-        stateDotsById([...finalAgents, ...forAccess.entries.map((e) => e.agent)]),
+        stateDotsById([...forAccess.entries.map((e) => e.agent), ...finalAgents]),
         liveStatusById([...forAccess.entries.map((e) => e.agent), ...finalAgents]),
       );
       // 未回答カードは確認箱の画面と同じ集め方で読む(Vault の判断ノートも含む)。
-      let cardItems = items;
+      // 一覧の取得を固まった Vault の読み取りで止めない(時間切れは短く。前回の一覧があれば使う)。
+      let got: { out: CollectResult; known: boolean } | null = null;
+      let cardReadError = "";
       try {
-        cardItems = (await collectStore.get(dir)).items;
+        got = await collectCachedMark(ctx, SIDEBAR_COLLECT_TIMEOUT_MS);
       } catch (error) {
-        console.warn(`[child-threads] 未回答カードは箱の分だけで判定: ${(error as Error).message}`);
+        cardReadError = (error as Error).message;
       }
-      threads = applyOpenCards(threads, cardItems);
+      const card = cardReadOf(
+        got && { items: got.out.items, known: got.known, vaultUnreadable: got.out.vaultUnreadable },
+        items,
+      );
+      if (card.unknown) {
+        const vaultDetail = got?.out.sources.find((s) => s.id === "pending" && !s.ok)?.detail ?? "";
+        console.warn(
+          `[child-threads] 未回答カードを読めず、止まった行の札は決めつけない: ${
+            cardReadError || (got && !got.known ? "時間切れ(前回の一覧も無い)" : vaultDetail)
+          }`,
+        );
+      }
+      threads = applyOpenCards(threads, card.items, card.unknown);
       // 完了箱C(完了報告の窓口)の行だけ、読んでいない報告があるあいだ「未読あり」にする
       // (2026-10-26 ユーザー依頼。橙は判断待ち専用なので緑=新着を使う)。既読は Paseo の
       // attention が消えた時点で判る(`server/window-unread.ts`)。点を付けた後に重ねる。

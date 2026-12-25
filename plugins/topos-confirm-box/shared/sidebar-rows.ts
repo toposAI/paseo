@@ -35,6 +35,8 @@ export interface RowThread {
   stateDot?: StateDotKind | null;
   /** このスレ宛ての未回答カードがあるか(`ChildThread.hasOpenCard`)。 */
   hasOpenCard?: boolean;
+  /** 未回答カードを読めなかったか(`ChildThread.cardUnknown`)。札は決めつけず元の札を残す。 */
+  cardUnknown?: boolean;
   /**
    * 完了まとめを個別に確認済みか(`ChildThread.summaryAcked`)。2026-10-26 に「完了待ち」の判定を
    * 廃止したので表示には使わない(データ形は互換のため残す)。
@@ -395,6 +397,7 @@ export function buildUpperRows<T extends RowThread>(
     const live = t.stateDot ?? null;
     const active = live === "running" || live === "needs_input";
     const card = t.hasOpenCard === true;
+    const cardUnknown = t.cardUnknown === true;
     const conflict = conflictOf(note, registryLabel, live, active);
     // 2026-10-26: 「完了待ち」(ユーザーの確認待ち)は廃止した。完了は確認を待たずに畳まれるので、
     // 行はノートの status(実装中・判断待ち)か、ノートの無い行の機械状態だけで決める。
@@ -408,10 +411,10 @@ export function buildUpperRows<T extends RowThread>(
         thread: t,
         title: note.title || t.title,
         // ノートが正。ただし閉じたスレの「実装中」は「終了」にする(表示の規則は1か所)
-        statusLabel: rowStatusText(liveRowLabel(note.status, live, card), t.machineState).text as
-          | NoteStatus
-          | "待機中"
-          | "終了",
+        statusLabel: rowStatusText(
+          liveRowLabel(note.status, live, card, cardUnknown),
+          t.machineState,
+        ).text as NoteStatus | "待機中" | "終了",
         note,
         dot,
         conflict,
@@ -424,10 +427,10 @@ export function buildUpperRows<T extends RowThread>(
     rows.push({
       thread: t,
       title: t.title,
-      statusLabel: rowStatusText(liveRowLabel(registryLabel, live, card), t.machineState).text as
-        | NoteStatus
-        | "待機中"
-        | "終了",
+      statusLabel: rowStatusText(
+        liveRowLabel(registryLabel, live, card, cardUnknown),
+        t.machineState,
+      ).text as NoteStatus | "待機中" | "終了",
       note: null,
       dot,
       conflict: null,

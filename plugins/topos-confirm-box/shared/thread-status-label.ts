@@ -77,7 +77,9 @@ export function displayStatus(
  * 行末の状態の文字と色(一覧の行・チップが使う規則の1か所)。閉じたスレ(`closed`)の「実装中」「待機中」を
  * 「終了」にする(`displayStatus` の closed 優先と同じ判断。2026-10-27、通し検証B 指摘2)。
  *
- * `判断待ち` は機械状態が idle/closed でも残す(返事待ちの印。動いていないことは色で示す)。
+ * `判断待ち` は機械状態が idle/closed でも残す(この関数は語を変えない)。ただし行の札は先に
+ * `liveRowLabel` を通るため、未回答カードの無い閉じた「判断待ち」は「待機中」を経て「終了」になる
+ * (仕様。`server/sidebar-live-label.test.ts` の閉じた判断待ちの試験)。
  */
 export function rowStatusText(label: string, machineState: string | null | undefined): StatusLabel {
   // 閉じたスレは「実装中」「待機中」とも「終了」に寄せる(未登録の closed 行は「待機中」で来るため、
@@ -110,17 +112,22 @@ export function rowStatusKind(label: string, machineState: string | null | undef
  * - 状態が取れない(点が無い)行は変えない(全部を待機中や実装中と決めつけない)。
  * - 実行中は「実装中」、承認待ちは「判断待ち」。
  * - 止まっている「実装中」「待機中」「判断待ち」は、未回答カードがあれば「判断待ち」。無ければ「待機中」。
+ * - 未回答カードを読めなかった(`cardUnknown`)止まった行は、決めつけず元の札を残す:
+ *   元が「判断待ち」なら「判断待ち」、ほかは「待機中」。
  */
 export function liveRowLabel<T extends string>(
   label: T,
   dot: StateDotKind | null | undefined,
   hasOpenCard = false,
+  cardUnknown = false,
 ): T | "実装中" | "判断待ち" | "待機中" {
   if (dot === null || dot === undefined) return label;
   if (dot === "running") return "実装中";
   if (dot === "needs_input") return "判断待ち";
   if (label !== "実装中" && label !== "待機中" && label !== "判断待ち") return label;
-  return hasOpenCard ? "判断待ち" : "待機中";
+  if (hasOpenCard) return "判断待ち";
+  if (cardUnknown) return label === "判断待ち" ? "判断待ち" : "待機中";
+  return "待機中";
 }
 
 /** ノート語彙の状態 → 帯の色(閉じたスレの「終了」も含めた1か所の定義)。 */
