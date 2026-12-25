@@ -113,7 +113,7 @@ export function rowStatusKind(label: string, machineState: string | null | undef
  * - 実行中は「実装中」、承認待ちは「判断待ち」。
  * - 止まっている「実装中」「待機中」「判断待ち」は、未回答カードがあれば「判断待ち」。無ければ「待機中」。
  * - 未回答カードを読めなかった(`cardUnknown`)止まった行は、決めつけず元の札を残す:
- *   元が「判断待ち」なら「判断待ち」、ほかは「待機中」。
+ *   元が「判断待ち」なら残し、それ以外は「待機中」。
  */
 export function liveRowLabel<T extends string>(
   label: T,

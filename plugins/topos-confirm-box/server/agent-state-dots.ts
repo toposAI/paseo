@@ -65,15 +65,21 @@ export function applyStateDots(
 /**
  * サイドバーが札に使う未回答カードの読み方。`got` は `collectCached` の結果(取れなければ null)。
  * - 取得が例外・時間切れで前回の一覧も無い(`known` が偽)→ 不明。読めた分は箱の分だけ。
+ * - 時間切れで前回の一覧を使った(`stale`)→ 不明。中身は前回の一覧のまま使う(前回のカードは効く)。
  * - Vault の判断ノートを読めない(`vaultUnreadable`)→ 不明。読めた分(`items`)は使う。
  * - 一部のノートだけ読めない(skipped)は不明にしない(一覧の出所の印だけ残る)。
  */
 export function cardReadOf(
-  got: { items: readonly ConfirmBoxItem[]; known: boolean; vaultUnreadable: boolean } | null,
+  got: {
+    items: readonly ConfirmBoxItem[];
+    known: boolean;
+    vaultUnreadable: boolean;
+    stale?: boolean;
+  } | null,
   boxItems: readonly ConfirmBoxItem[],
 ): { items: readonly ConfirmBoxItem[]; unknown: boolean } {
   if (got === null || !got.known) return { items: boxItems, unknown: true };
-  return { items: got.items, unknown: got.vaultUnreadable };
+  return { items: got.items, unknown: got.vaultUnreadable || got.stale === true };
 }
 
 /**

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { ConfirmBoxItem } from "../shared/contract.js";
 import type { SidebarNote } from "../shared/notes.js";
 import { buildUpperRows, countStatusLabels } from "../shared/sidebar-rows.js";
 import {
@@ -10,6 +11,7 @@ import {
   liveStatusById,
 } from "./agent-state-dots.js";
 import { normalizeChildThreads } from "./child-threads.js";
+import { afterTimeout, withTimeout } from "./collect-timeout.js";
 import { findMismatches } from "./sidebar-mismatch.js";
 
 type Status = "実装中" | "ユーザー判断待ち" | "完了";
@@ -168,12 +170,17 @@ test("カードを読めなかった時の判定: 例外・時間切れ(前回�
   assert.equal(cardReadOf({ items: [], known: true, vaultUnreadable: true }, []).unknown, true); // Vault 読めず
 });
 
-test("一部のノートだけ読めず(skipped)は不明にしない。時間切れで前回の一覧があれば known のまま使う", () => {
+test("一部のノートだけ読めず(skipped)は不明にしない", () => {
   // skipped は collect 側で sources の ok を偽にするだけ(vaultUnreadable は立たない)
   assert.equal(cardReadOf({ items: [], known: true, vaultUnreadable: false }, []).unknown, false);
-  // 時間切れで前回の一覧を返した時は known: true(中身は前回の一覧)
-  const got = { items: [] as never[], known: true, vaultUnreadable: false };
-  assert.equal(cardReadOf(got, []).unknown, false);
+});
+
+test("時間切れで前回の一覧を使った(stale)は不明。中身は前回の一覧のまま使う", () => {
+  const card = { id: "x", kind: "permit", state: "new" } as never;
+  const got = { items: [card], known: true, vaultUnreadable: false, stale: true };
+  const r = cardReadOf(got, []);
+  assert.equal(r.unknown, true);
+  assert.deepEqual(r.items, [card]);
 });
 
 test("不明でも、読めた分に当の行の未回答カードがあれば判断待ち", () => {
@@ -259,6 +266,48 @@ test("閉じた判断待ち: カードが無ければ「終了」、あれば「
     ["a", "終了"],
     ["b", "判断待ち"],
   ]);
+});
+
+/** 時間切れ(仕事が返らない)から、止まった行の札が決まるまでを通す。 */
+async function labelAfterTimeout(
+  lastGood: { items: ConfirmBoxItem[] } | null,
+  registry: "実装中" | "ユーザー判断待ち",
+): Promise<string | null> {
+  const timedOut = await withTimeout(new Promise<never>(() => {}), 5);
+  assert.equal(timedOut, null);
+  const fb = afterTimeout(lastGood, () => ({ items: [] as ConfirmBoxItem[] }));
+  const card = cardReadOf(
+    { items: fb.out.items, known: fb.known, vaultUnreadable: false, stale: fb.stale },
+    [],
+  );
+  const rows = normalizeChildThreads({ threads: [{ agent_id: "a", status: registry }] });
+  const dotted = applyStateDots(rows, new Map([["a", "done" as const]]));
+  const [t] = applyOpenCards(dotted, card.items, card.unknown);
+  return buildUpperRows([t], new Map())[0].statusLabel;
+}
+
+const cardOfA = {
+  id: "x",
+  kind: "permit",
+  state: "new",
+  threadRef: { kind: "paseo_agent", id: "a" },
+} as unknown as ConfirmBoxItem;
+
+test("時間切れ・前回の一覧あり(カードあり): 実装中は判断待ち、元の判断待ちも残る", async () => {
+  const lastGood = { items: [cardOfA] };
+  assert.equal(await labelAfterTimeout(lastGood, "実装中"), "判断待ち");
+  assert.equal(await labelAfterTimeout(lastGood, "ユーザー判断待ち"), "判断待ち");
+});
+
+test("時間切れ・前回の一覧あり(当の行のカード無し): 実装中は待機中、元の判断待ちは残る", async () => {
+  const lastGood = { items: [] as ConfirmBoxItem[] };
+  assert.equal(await labelAfterTimeout(lastGood, "実装中"), "待機中");
+  assert.equal(await labelAfterTimeout(lastGood, "ユーザー判断待ち"), "判断待ち");
+});
+
+test("時間切れ・前回の一覧なし: 実装中は待機中、元の判断待ちは残る(決めつけない)", async () => {
+  assert.equal(await labelAfterTimeout(null, "実装中"), "待機中");
+  assert.equal(await labelAfterTimeout(null, "ユーザー判断待ち"), "判断待ち");
 });
 
 test("同じ id が2回来たら後ろの一覧が勝つ(点と機械状態を同じ優先で決める)", () => {

@@ -192,7 +192,7 @@ import {
   liveStatusById,
   stateDotsById,
 } from "./server/agent-state-dots.js";
-import { withTimeout } from "./server/collect-timeout.js";
+import { afterTimeout, gateStampWork, withTimeout } from "./server/collect-timeout.js";
 import { writeSidebarSnapshot } from "./server/sidebar-snapshot.js";
 import {
   dropFinishedClosedRows,
@@ -544,6 +544,12 @@ export default function contribute(server: PluginServerContext) {
   const COLLECT_MAX_AGE_MS = 60_000;
   /** 承認待ちの一覧。指紋を作るときに引いた物を、そのまま組み立てに渡す。 */
   let listedAgents: { entries: { agent: PermitAgentLike }[] } | Error = { entries: [] };
+  // 指紋の列挙(Vault 含む)が3秒で返らなければ「変わった」扱い。固まった列挙は終わるまで使い回す(積み上げない)。
+  const stampGate = gateStampWork(
+    () => fileStamp(collectSources(vaultSourceEnabled())),
+    3_000,
+    "stamp-timeout",
+  );
   const collectStore = stampedCache<CollectResult>({
     stamp: async () => {
       const permits =
@@ -558,10 +564,7 @@ export default function contribute(server: PluginServerContext) {
             );
       // 指紋の列挙(Vault 含む)が固まったら、時間切れで「変わった」扱いにする。
       // 固まった指紋を待ち続けると一覧が永久に返らなくなる(2026-12-14 の30秒打ち切り連発)。
-      const stamp = await Promise.race([
-        fileStamp(collectSources(vaultSourceEnabled())),
-        new Promise<string>((resolve) => setTimeout(() => resolve("stamp-timeout"), 3_000)),
-      ]);
+      const stamp = await stampGate.run();
       return `${resolveConfirmBoxDir()}|${stamp}|${permits}`;
     },
     run: async () => {
@@ -583,6 +586,7 @@ export default function contribute(server: PluginServerContext) {
   });
   const invalidateCollect = (): void => {
     collectStore.invalidate();
+    stampGate.reset();
     badgeCounter?.invalidate();
     windowBRunner.invalidate();
     // 承認待ちの振り分けの短時間控えも捨てる(総司令塔が決めた直後に箱へ出し直さない)
@@ -646,41 +650,43 @@ export default function contribute(server: PluginServerContext) {
       paseo: { agents: { list(): Promise<{ entries: { agent: PermitAgentLike }[] }> } };
     },
     timeoutMs = COLLECT_TIMEOUT_MS,
-  ): Promise<{ out: CollectResult; known: boolean }> {
+  ): Promise<{ out: CollectResult; known: boolean; stale: boolean }> {
     try {
       listedAgents = await ctx.paseo.agents.list();
     } catch (error) {
       listedAgents = error as Error;
     }
     const dir = resolveConfirmBoxDir();
-    const out = await withTimeout(collectStore.get(dir), timeoutMs);
+    const work = collectStore.get(dir);
+    // 時間切れの後に裏で終わった組み立てでも、前回の一覧を新しい方へ進める(古い結果で上書きしない)。
+    const keepIfNewer = (v: CollectResult): void => {
+      if (!lastGoodCollect || v.generatedAt >= lastGoodCollect.generatedAt) lastGoodCollect = v;
+    };
+    work.then(keepIfNewer, () => {});
+    const out = await withTimeout(work, timeoutMs);
     if (out) {
-      lastGoodCollect = out;
-      return { out, known: true };
+      keepIfNewer(out);
+      return { out, known: true, stale: false };
     }
     // 時間切れ(Vault のストレージが固まる等)。デーモンの30秒打ち切りまで待たせず、
     // 前回の内容か「読めなかった」理由つきの空を返す。
-    if (lastGoodCollect) return { out: lastGoodCollect, known: true };
-    return {
-      out: {
-        items: [],
-        sources: [
-          {
-            id: "pending",
-            label: "Vault判断ノート",
-            ok: false,
-            detail: "判断ノートを読めませんでした(応答時間が上限を超えました)",
-            count: 0,
-          },
-        ],
-        dir,
-        generatedAt: Date.now(),
-        ufcMarks: {},
-        cardMarks: {},
-        vaultUnreadable: false,
-      },
-      known: false,
-    };
+    return afterTimeout(lastGoodCollect, () => ({
+      items: [],
+      sources: [
+        {
+          id: "pending",
+          label: "Vault判断ノート",
+          ok: false,
+          detail: "判断ノートを読めませんでした(応答時間が上限を超えました)",
+          count: 0,
+        },
+      ],
+      dir,
+      generatedAt: Date.now(),
+      ufcMarks: {},
+      cardMarks: {},
+      vaultUnreadable: false,
+    }));
   }
 
   async function collectCached(
@@ -852,14 +858,12 @@ export default function contribute(server: PluginServerContext) {
       // (`server/agent-state-dots.ts`)。一覧に居ない行は null(点を出さない=推測しない)。
       // 入力は全ページの一覧と、アーカイブ済みを含む1ページ目の一覧(アーカイブ済みは判定側で落とす)。
       // 点と機械状態は同じ優先(後に引いた一覧が勝つ)で決める。
-      threads = applyStateDots(
-        threads,
-        stateDotsById([...forAccess.entries.map((e) => e.agent), ...finalAgents]),
-        liveStatusById([...forAccess.entries.map((e) => e.agent), ...finalAgents]),
-      );
+      // 点と機械状態に同じ一覧を渡す(並べ方のずれを構造で起こさないため、結合は1か所)。
+      const dotAgents = [...forAccess.entries.map((e) => e.agent), ...finalAgents];
+      threads = applyStateDots(threads, stateDotsById(dotAgents), liveStatusById(dotAgents));
       // 未回答カードは確認箱の画面と同じ集め方で読む(Vault の判断ノートも含む)。
       // 一覧の取得を固まった Vault の読み取りで止めない(時間切れは短く。前回の一覧があれば使う)。
-      let got: { out: CollectResult; known: boolean } | null = null;
+      let got: { out: CollectResult; known: boolean; stale: boolean } | null = null;
       let cardReadError = "";
       try {
         got = await collectCachedMark(ctx, SIDEBAR_COLLECT_TIMEOUT_MS);
@@ -867,7 +871,12 @@ export default function contribute(server: PluginServerContext) {
         cardReadError = (error as Error).message;
       }
       const card = cardReadOf(
-        got && { items: got.out.items, known: got.known, vaultUnreadable: got.out.vaultUnreadable },
+        got && {
+          items: got.out.items,
+          known: got.known,
+          vaultUnreadable: got.out.vaultUnreadable,
+          stale: got.stale,
+        },
         items,
       );
       if (card.unknown) {
