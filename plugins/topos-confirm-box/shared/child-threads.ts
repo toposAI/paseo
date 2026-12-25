@@ -45,6 +45,8 @@ export const ChildThreadSchema = z.object({
    * 一覧に居ないスレ(アーカイブ済み等)は null(点を出さない=分からないものを推測しない)。
    */
   stateDot: z.enum(STATE_DOT_KINDS).nullable().optional(),
+  /** このスレ宛ての未回答カードが確認箱にある(止まっている行の札を「判断待ち」にする)。 */
+  hasOpenCard: z.boolean().optional(),
   /**
    * 完了箱C(完了報告の窓口)の行だけが持つ「新しい報告をまだ読んでいない」印
    * (`server/window-unread.ts`。2026-10-26 ユーザー依頼)。未指定は「未読でない/対象外」。

@@ -12,7 +12,7 @@
 import { LOWER_TIER_STATUSES, UPPER_TIER_STATUSES } from "./notes.js";
 import type { NoteStatus, SidebarNote } from "./notes.js";
 import type { StateDotKind } from "./state-dot.js";
-import { rowStatusText } from "./thread-status-label.js";
+import { liveRowLabel, rowStatusText } from "./thread-status-label.js";
 
 /**
  * 子スレ一覧側の status。登録簿の行は `shared/child-threads.ts` の3語彙、登録簿に載らない
@@ -33,6 +33,8 @@ export interface RowThread {
    * 無い/分からない行は null(点を出さない)。意味は status と別の軸(いまどう見えているか)。
    */
   stateDot?: StateDotKind | null;
+  /** このスレ宛ての未回答カードがあるか(`ChildThread.hasOpenCard`)。 */
+  hasOpenCard?: boolean;
   /**
    * 完了まとめを個別に確認済みか(`ChildThread.summaryAcked`)。2026-10-26 に「完了待ち」の判定を
    * 廃止したので表示には使わない(データ形は互換のため残す)。
@@ -360,6 +362,23 @@ export function reorderableIds<T extends GroupableThread>(
 }
 
 /**
+ * 登録簿(スレ側)とノートの状態の食い違い(12a)。食い違わない行・ノートの無い行は null。
+ * 遡りノート(`zone: "later"`。参照用)は対象外。
+ * 止まっている行に「(登録簿:実装中)」を添えると、札と点が食い違って読めるので添えない(`staleRunning`)。
+ */
+function conflictOf(
+  note: SidebarNote | null,
+  registryLabel: NoteStatus | "待機中",
+  live: StateDotKind | null,
+  active: boolean,
+): { note: NoteStatus; registry: NoteStatus | "待機中" | null } | null {
+  const staleRunning = live !== null && !active && registryLabel === "実装中";
+  return note && note.zone !== "later" && note.status !== registryLabel && !staleRunning
+    ? { note: note.status, registry: registryLabel }
+    : null;
+}
+
+/**
  * 上段の行を作る。ノートの無いスレは `完了` 以外を残す(`keepsWithoutNote`)。ピン止めした行は完了でも残す。
  * 並びは入力の順を保つ(ドラッグ並びを壊さない)。
  */
@@ -372,23 +391,24 @@ export function buildUpperRows<T extends RowThread>(
     const note = implByThread.get(t.agentId) ?? null;
     const dot = dotOf(t);
     const registryLabel = labelOfThreadStatus(t.status);
-    // 登録簿とノートの食い違い(12a)。遡りノート(参照用)は対象外。
-    const conflict =
-      note && note.zone !== "later" && note.status !== registryLabel
-        ? { note: note.status, registry: registryLabel }
-        : null;
+    // 札は実際の状態から作る(点と同じ材料。点を出さない司令塔の行にも効かせるため `stateDot` を読む)。
+    const live = t.stateDot ?? null;
+    const active = live === "running" || live === "needs_input";
+    const card = t.hasOpenCard === true;
+    const conflict = conflictOf(note, registryLabel, live, active);
     // 2026-10-26: 「完了待ち」(ユーザーの確認待ち)は廃止した。完了は確認を待たずに畳まれるので、
     // 行はノートの status(実装中・判断待ち)か、ノートの無い行の機械状態だけで決める。
     // ピン止めした行は完了でも残す(ユーザーが自分で残すと決めた行。ピン止め欄に出る)。
     // 司令塔はピン止めの対象外(`rowGroupKeyOf` と同じ定義)。
     const pinned = t.pinned === true && t.coordinator !== true;
     if (note) {
-      if (!isUpperStatus(note.status) && !pinned) continue;
+      // 動いている子は、ノートが完了でも残す。
+      if (!isUpperStatus(note.status) && !pinned && !active) continue;
       rows.push({
         thread: t,
         title: note.title || t.title,
         // ノートが正。ただし閉じたスレの「実装中」は「終了」にする(表示の規則は1か所)
-        statusLabel: rowStatusText(note.status, t.machineState).text as
+        statusLabel: rowStatusText(liveRowLabel(note.status, live, card), t.machineState).text as
           | NoteStatus
           | "待機中"
           | "終了",
@@ -400,11 +420,11 @@ export function buildUpperRows<T extends RowThread>(
     }
     // グループ見出しになる親(子司令塔)は、完了でも**残す**(子の行はこの見出しの下に並ぶため。
     // 親の状態は見出しの帯に出す。2026-10-27 通し検証B 指摘1)。
-    if (!keepsWithoutNote(t.status) && t.groupingParent !== true && !pinned) continue;
+    if (!keepsWithoutNote(t.status) && t.groupingParent !== true && !pinned && !active) continue;
     rows.push({
       thread: t,
       title: t.title,
-      statusLabel: rowStatusText(registryLabel, t.machineState).text as
+      statusLabel: rowStatusText(liveRowLabel(registryLabel, live, card), t.machineState).text as
         | NoteStatus
         | "待機中"
         | "終了",

@@ -5,6 +5,8 @@
  * - 一覧の取得に失敗した → 直前の値を古い表示として区別する
  * Node/React のAPIは使わない(両ランタイムが import する)。
  */
+import type { StateDotKind } from "./state-dot.js";
+
 export type StatusKind = "done" | "closed" | "waiting" | "running" | "idle";
 
 /**
@@ -100,6 +102,25 @@ export function shortStatusText(text: string): string {
 /** 行末の帯の色だけ(文字は呼び出し元の語彙のまま。行末の印の選び方に使う)。 */
 export function rowStatusKind(label: string, machineState: string | null | undefined): StatusKind {
   return rowStatusText(label, machineState).kind;
+}
+
+/**
+ * 札の文字を、点の色と同じ実際の状態(`agents.list` から決めた `stateDot`)に合わせる。
+ * 登録簿・ノートの自己申告は、止まっても「実装中」のまま残り、再開しても「完了」のまま残るため。
+ * - 状態が取れない(点が無い)行は変えない(全部を待機中や実装中と決めつけない)。
+ * - 実行中は「実装中」、承認待ちは「判断待ち」。
+ * - 止まっている「実装中」「待機中」「判断待ち」は、未回答カードがあれば「判断待ち」。無ければ「待機中」。
+ */
+export function liveRowLabel<T extends string>(
+  label: T,
+  dot: StateDotKind | null | undefined,
+  hasOpenCard = false,
+): T | "実装中" | "判断待ち" | "待機中" {
+  if (dot === null || dot === undefined) return label;
+  if (dot === "running") return "実装中";
+  if (dot === "needs_input") return "判断待ち";
+  if (label !== "実装中" && label !== "待機中" && label !== "判断待ち") return label;
+  return hasOpenCard ? "判断待ち" : "待機中";
 }
 
 /** ノート語彙の状態 → 帯の色(閉じたスレの「終了」も含めた1か所の定義)。 */

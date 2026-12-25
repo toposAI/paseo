@@ -44,6 +44,8 @@ export function normalizeChildThreads(
   ackedIds: ReadonlySet<string> = new Set(),
   /** ピン止め済みの agent id(未指定は全部ピン無し)。 */
   pinnedIds: ReadonlySet<string> = new Set(),
+  /** 完了した見出しの親も返す(呼び出し元が実際の状態を見て `dropStoppedDoneHeadings` で外す)。 */
+  keepDoneHeadings = false,
 ): ChildThread[] {
   const list = raw && typeof raw === "object" ? (raw as { threads?: unknown }).threads : undefined;
   if (!Array.isArray(list)) return [];
@@ -114,7 +116,8 @@ export function normalizeChildThreads(
   // ピン止めした親は見出しにせず普通の行として残す(見出しから外すと一覧から消える。
   // 出口レビュー round1 R1-6)。
   const headings = marked.filter(
-    (t) => t.groupingParent && !t.coordinator && (t.pinned || t.status !== "完了"),
+    (t) =>
+      t.groupingParent && !t.coordinator && (t.pinned || keepDoneHeadings || t.status !== "完了"),
   );
   return [...pinned, ...[...byParent.values()].flat(), ...headings];
 }
@@ -192,11 +195,12 @@ export function readChildThreads(
   boxItems: readonly Pick<ConfirmBoxItem, "id" | "background" | "state">[] = [],
   ackedIds: ReadonlySet<string> = readDirectlyAckedIds(dir),
   pinnedIds: ReadonlySet<string> = new Set(readChildThreadPins(dir)),
+  keepDoneHeadings = false,
 ): ChildThread[] {
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(dir, CHILD_THREADS_FILE), "utf8"));
     return applyChildThreadOrder(
-      normalizeChildThreads(raw, boxItems, ackedIds, pinnedIds),
+      normalizeChildThreads(raw, boxItems, ackedIds, pinnedIds, keepDoneHeadings),
       readChildThreadOrder(dir),
     );
   } catch {

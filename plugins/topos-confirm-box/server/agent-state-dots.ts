@@ -15,6 +15,8 @@
  * - 判定そのものは `shared/state-dot.ts` の `deriveStateDot`(純正と同じ順序)。ここは写さない。
  */
 import type { ChildThread } from "../shared/child-threads.js";
+import type { ConfirmBoxItem } from "../shared/contract.js";
+import { isJudgmentOpen } from "../shared/judgment-open.js";
 import type { StateDotKind } from "../shared/state-dot.js";
 import { statusWithDot } from "../shared/state-dot.js";
 import { stateDotOf } from "./unregistered-threads.js";
@@ -33,15 +35,55 @@ export function stateDotsById(agents: readonly ListedAgentLike[]): Map<string, S
   return out;
 }
 
+/** スレの id → いまの機械状態(点と同じ一覧から)。 */
+export function liveStatusById(agents: readonly ListedAgentLike[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const a of agents) {
+    const id = str(a.id);
+    const status = str(a.status);
+    if (id && status && a.archivedAt == null) out.set(id, status);
+  }
+  return out;
+}
+
 /** 行へ点を付ける(判定に無い行は null=不明)。承認待ちの行は帯の語彙も揃える(`statusWithDot`)。 */
 export function applyStateDots(
   rows: readonly ChildThread[],
   dots: ReadonlyMap<string, StateDotKind>,
+  /** いまの機械状態。登録簿の値は最大240秒遅れるので、取れた行は上書きする。 */
+  live: ReadonlyMap<string, string> = new Map(),
 ): ChildThread[] {
   return rows.map((t) => {
     const next = dots.get(t.agentId) ?? null;
     const status = statusWithDot(t.status, next);
-    if (t.stateDot === next && t.status === status) return t;
-    return { ...t, stateDot: next, status };
+    const machineState = live.get(t.agentId) ?? t.machineState;
+    if (t.stateDot === next && t.status === status && t.machineState === machineState) return t;
+    return { ...t, stateDot: next, status, machineState };
   });
+}
+
+/** 未回答の判断カード(承認待ちを含む)があるスレの行に印を付ける。 */
+export function applyOpenCards(
+  rows: readonly ChildThread[],
+  items: readonly ConfirmBoxItem[],
+): ChildThread[] {
+  // 実際のカードは `threadId` が無く `threadRef`(投函元)を持つ。親が投函したカードは親に付く。
+  const ids = new Set(
+    items
+      .filter(isJudgmentOpen)
+      .map(
+        (i) => i.threadId ?? (i.threadRef?.kind === "paseo_agent" ? i.threadRef.id : null) ?? "",
+      ),
+  );
+  return rows.map((t) => (ids.has(t.agentId) ? { ...t, hasOpenCard: true } : t));
+}
+
+/** 完了した見出しの親は、動いている(承認待ちを含む)ときとピン止めのときだけ行に残す。 */
+export function dropStoppedDoneHeadings(rows: readonly ChildThread[]): ChildThread[] {
+  return rows.filter(
+    (t) =>
+      !(t.groupingParent && !t.coordinator && !t.pinned && t.status === "完了") ||
+      t.stateDot === "running" ||
+      t.stateDot === "needs_input",
+  );
 }

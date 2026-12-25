@@ -184,7 +184,14 @@ import {
   threadAccessById,
 } from "./server/thread-liveness.js";
 import { listAllAgents } from "./server/agent-pages.js";
-import { applyStateDots, stateDotsById } from "./server/agent-state-dots.js";
+import {
+  applyOpenCards,
+  applyStateDots,
+  dropStoppedDoneHeadings,
+  liveStatusById,
+  stateDotsById,
+} from "./server/agent-state-dots.js";
+import { writeSidebarSnapshot } from "./server/sidebar-snapshot.js";
 import {
   dropFinishedClosedRows,
   hoistRowsToTop,
@@ -703,7 +710,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(childThreadsListRpc, async (_input, ctx) => {
     const dir = resolveConfirmBoxDir();
     const { items, dir: readDir } = readConfirmBox(dir);
-    const rows = readChildThreads(dir, items);
+    const rows = readChildThreads(dir, items, undefined, undefined, true);
     // 司令塔は登録簿に載らない(登録簿は司令塔が建てた子スレだけ)。起こしデーモンの一覧から
     // 生きている司令塔を先頭の行として足す。取れなければ登録簿の並びのまま出す。
     const ids = readCoordinatorIds();
@@ -823,7 +830,16 @@ export default function contribute(server: PluginServerContext) {
       threads = applyStateDots(
         threads,
         stateDotsById([...finalAgents, ...forAccess.entries.map((e) => e.agent)]),
+        liveStatusById([...forAccess.entries.map((e) => e.agent), ...finalAgents]),
       );
+      // 未回答カードは確認箱の画面と同じ集め方で読む(Vault の判断ノートも含む)。
+      let cardItems = items;
+      try {
+        cardItems = (await collectStore.get(dir)).items;
+      } catch (error) {
+        console.warn(`[child-threads] 未回答カードは箱の分だけで判定: ${(error as Error).message}`);
+      }
+      threads = applyOpenCards(threads, cardItems);
       // 完了箱C(完了報告の窓口)の行だけ、読んでいない報告があるあいだ「未読あり」にする
       // (2026-10-26 ユーザー依頼。橙は判断待ち専用なので緑=新着を使う)。既読は Paseo の
       // attention が消えた時点で判る(`server/window-unread.ts`)。点を付けた後に重ねる。
@@ -855,7 +871,9 @@ export default function contribute(server: PluginServerContext) {
       threadsIncomplete = true;
     }
     // 壁打ち/補助スレの振り分けは最後に付ける(確実な壁打ちと1件スレだけ壁打ち、それ以外は補助)。
+    threads = dropStoppedDoneHeadings(threads);
     threads = applyAuxGroup(threads, readChildThreadSides(dir), readOneThreadIds(dir));
+    writeSidebarSnapshot(dir, threads);
     return {
       threads,
       dir: readDir,
