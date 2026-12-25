@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrangeBarItems } from "./footer-bar-layout";
+import { arrangeBarItems, barHasMenu } from "./footer-bar-layout";
 
 const ids = [
   "judgment",
@@ -18,25 +18,33 @@ const idsOf = (list: { group?: { contributionId?: string } }[]) =>
   list.map((i) => i.group?.contributionId);
 
 describe("arrangeBarItems", () => {
-  it("PC: 固定の並びで6項目だけ出す(保存設定の表示・並びに左右されない)", () => {
+  it("PC: 固定の並びで7項目・構想一覧も下に並び三点リーダが右端", () => {
     expect(idsOf(arrangeBarItems(make(), false))).toEqual([
       "sidebar-threads",
       "judgment",
       "notifications",
       "instructions",
       "bugs",
+      "sidebar-concepts",
       "menu",
     ]);
-    expect(idsOf(arrangeBarItems(make(false).toReversed(), false))).toHaveLength(6);
+    expect(idsOf(arrangeBarItems(make(false).toReversed(), false))).toHaveLength(7);
   });
 
-  it("iPhone幅: 残す4項目だけ・保存設定の表示に従う(PC版の項目とメール/共有は出さない)", () => {
+  it("iPhone幅: 6個まで・スレ一覧なし・三点リーダが右端(非表示設定でも三点リーダは残す)", () => {
     expect(idsOf(arrangeBarItems(make(), true))).toEqual([
       "judgment",
       "bugs",
-      "sidebar-threads",
       "sidebar-concepts",
+      "notifications",
+      "instructions",
+      "menu",
     ]);
-    expect(arrangeBarItems(make(false), true)).toEqual([]);
+    expect(idsOf(arrangeBarItems(make(false), true))).toEqual(["menu"]);
+  });
+
+  it("三点リーダがあるときだけ歯車を出さない", () => {
+    expect(barHasMenu(make())).toBe(true);
+    expect(barHasMenu([])).toBe(false);
   });
 });

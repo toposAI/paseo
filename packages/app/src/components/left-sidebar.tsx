@@ -41,7 +41,7 @@ import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { builtinSidebarNavLabelKey, type BuiltinSidebarNavId } from "@/sidebar-nav/model";
-import { arrangeBarItems } from "@/sidebar-nav/footer-bar-layout";
+import { arrangeBarItems, barHasMenu } from "@/sidebar-nav/footer-bar-layout";
 import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
 import { usePanelStore } from "@/stores/panel-store";
 import { useOwnsWindowChromeCorner, WindowChromeSafeArea } from "@/utils/desktop-window";
@@ -273,19 +273,22 @@ function SidebarFooter({
                     fallbackAnchorRef={barRef}
                     onBeforeNavigate={onBeforeNavigate}
                     openSettings={handleSettings}
+                    closeSidebar={onBeforeNavigate}
                   />
                 ) : null,
               )}
             </View>
           </ScrollView>
-          <FooterIconButton
-            onPress={handleSettings}
-            testID="sidebar-settings"
-            label={labels.settings}
-            icon={Settings}
-            shortcutKeys={settingsKeys}
-            theme={theme}
-          />
+          {barHasMenu(barItems) ? null : (
+            <FooterIconButton
+              onPress={handleSettings}
+              testID="sidebar-settings"
+              label={labels.settings}
+              icon={Settings}
+              shortcutKeys={settingsKeys}
+              theme={theme}
+            />
+          )}
         </View>
       </View>
     </UsageSidebarRoot>

@@ -2,8 +2,8 @@
  * サイドバー下部バーの項目と、確認箱の中のタブの出し分け。
  *
  * 並びは幅で出し分ける(2026-11-12 ユーザー指示・2026-12-15 再決定):
- *   PC幅   : スレ一覧 → ユーザー判断 → 通知 → 指示一覧 → バグ報告 → 三点リーダ(設定・構想ノート)
- *   iPhone幅: ユーザー判断 → バグ報告 → スレ一覧 → 構想一覧
+ *   PC幅   : スレ一覧 → ユーザー判断 → 通知 → 指示一覧 → バグ報告 → 構想一覧 → 三点リーダ(設定)
+ *   iPhone幅: ユーザー判断 → バグ報告 → 構想一覧 → 通知 → 指示一覧 → 三点リーダ(設定)
  * 並びと出し分けの正本はホスト `packages/app/src/sidebar-nav/footer-bar-layout.ts`
  * (`arrangeBarItems`)。ここは項目と表示名だけを持つ(登録順が iPhone 幅の既定順になる)。
  * メールUI・共有プロジェクトは Topos で使うため Paseo の下部バーへは登録しない
@@ -34,7 +34,7 @@ export const FOOTER_TABS = [
   // iPhone 幅の既定順(上の6項目の登録順)を変えないよう、登録は末尾に足す。
   { id: "notifications", title: "通知" },
   { id: "instructions", title: "指示一覧" },
-  { id: "menu", title: "メニュー(設定・構想ノート)" },
+  { id: "menu", title: "メニュー(設定)" },
 ] as const;
 
 export type FooterTabId = (typeof FOOTER_TABS)[number]["id"];

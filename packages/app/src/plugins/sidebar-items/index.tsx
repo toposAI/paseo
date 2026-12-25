@@ -68,6 +68,8 @@ interface PluginSidebarItemEntryProps {
   onBeforeNavigate?: () => void;
   /** Opens the app Settings screen. Not in the published props type; items read it structurally. */
   openSettings?: () => void;
+  /** Closes the compact sidebar drawer. Same structural extra as `openSettings`. */
+  closeSidebar?: () => void;
 }
 
 type PluginSidebarItemHostProps = Omit<PluginSidebarItemEntryProps, "group"> & {
@@ -93,6 +95,7 @@ function PluginSidebarItemHost({
   fallbackAnchorRef,
   onBeforeNavigate,
   openSettings,
+  closeSidebar,
   theme,
 }: PluginSidebarItemHostProps & { theme: PluginTheme }) {
   const pathname = usePathname();
@@ -144,6 +147,7 @@ function PluginSidebarItemHost({
             fallbackAnchorRef={fallbackAnchorRef}
             onBeforeNavigate={onBeforeNavigate}
             openSettings={openSettings}
+            closeSidebar={closeSidebar}
           />
         </SidebarPopoverRoot>
       </PluginEnvironmentProvider>
@@ -166,6 +170,7 @@ function SidebarItemContent({
   fallbackAnchorRef,
   onBeforeNavigate,
   openSettings,
+  closeSidebar,
 }: {
   plugin: PluginSidebarTarget["plugin"];
   item: PluginSidebarTarget["item"];
@@ -179,6 +184,7 @@ function SidebarItemContent({
   fallbackAnchorRef: RefObject<View | null>;
   onBeforeNavigate?: () => void;
   openSettings?: () => void;
+  closeSidebar?: () => void;
 }) {
   const { anchorTo, offerAnchor, releaseAnchor, anchorToFallback } =
     useSidebarPopoverAnchor("PluginSidebarItem");
@@ -250,8 +256,9 @@ function SidebarItemContent({
         openPopover,
         navigation,
         openSettings,
+        closeSidebar,
       }) as PluginSidebarItemProps,
-    [currentScreen, hostProps, navigation, openPopover, openScreen, openSettings],
+    [currentScreen, hostProps, navigation, openPopover, openScreen, openSettings, closeSidebar],
   );
   const Item = item.Component;
   const Popover = popover;

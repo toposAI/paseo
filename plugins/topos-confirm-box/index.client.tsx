@@ -89,7 +89,11 @@ function SidebarSectionLink({
   trailing?: ReactElement;
 }) {
   const mode = useSidebarMode();
-  const press = useCallback(() => setSidebarMode(section), [section]);
+  // 構想一覧はもう一度押すとスレ一覧へ戻る(iPhone 幅の下部バーには「スレ一覧」ボタンが無いため)。
+  const press = useCallback(
+    () => setSidebarMode(section === "concepts" && mode === "concepts" ? "threads" : section),
+    [section, mode],
+  );
   return (
     <SidebarRow
       icon={icon}
@@ -337,14 +341,19 @@ function NotificationsLink({ currentScreen, openScreen }: PluginSidebarItemProps
 let windowBWorkspaceId: string | null = null;
 
 /** PC 幅の下部バー「指示一覧」: 窓口Bの指示一覧パネルを開く(ヘッダボタンと同じ入口)。 */
-function InstructionsLink() {
+function InstructionsLink(props: PluginSidebarItemProps) {
+  // iPhone 幅ではパネルを開いてもサイドバーが上に残るので、押した時に閉じる(ホストの追加 prop)。
+  const closeSidebar = (props as { closeSidebar?: () => void }).closeSidebar;
   const hosts = useHosts();
   const toast = useToast();
   const open = useCallback(() => {
     const c = client;
     if (!c) return;
     const fail = () => toast.error("指示一覧を開けませんでした(窓口Bのスレが見つかりません)");
-    const go = (id: string) => openWindowBFor(c, id, fail);
+    const go = (id: string) => {
+      closeSidebar?.();
+      openWindowBFor(c, id, fail);
+    };
     if (windowBWorkspaceId) {
       go(windowBWorkspaceId);
       return;
@@ -354,7 +363,7 @@ function InstructionsLink() {
       windowBWorkspaceId = id;
       return go(id);
     });
-  }, [hosts, toast]);
+  }, [hosts, toast, closeSidebar]);
   return <SidebarRow icon="ListChecks" label={footerTitle("instructions")} onPress={open} />;
 }
 
@@ -370,10 +379,6 @@ function MenuContent({
     close();
     openSettings?.();
   }, [close, openSettings]);
-  const pressConcepts = useCallback(() => {
-    close();
-    setSidebarMode("concepts");
-  }, [close]);
   const textStyle = useMemo(
     () => ({ color: theme.colors.foreground, fontSize: 14 }),
     [theme.colors.foreground],
@@ -388,19 +393,11 @@ function MenuContent({
       >
         <Text style={textStyle}>設定</Text>
       </Pressable>
-      <Pressable
-        style={menuRowStyle}
-        onPress={pressConcepts}
-        accessibilityRole="button"
-        testID="topos-footer-menu-concepts"
-      >
-        <Text style={textStyle}>構想ノート</Text>
-      </Pressable>
     </View>
   );
 }
 
-/** PC 幅の下部バー右端の三点リーダ。設定と構想ノートを入れたメニューを開く。 */
+/** 下部バー右端の三点リーダ。設定を入れたメニューを開く。 */
 function FooterMenu(props: PluginSidebarItemProps) {
   const { openPopover } = props;
   const openSettings = (props as { openSettings?: () => void }).openSettings;
