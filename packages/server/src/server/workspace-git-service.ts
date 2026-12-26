@@ -3387,15 +3387,21 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       }
       try {
         const runRefreshGitCommand = createRunGitCommand(`workspace-refresh:${request.reason}`);
+        const queuedAtMs = Date.now();
         const admittedSnapshot = await this.workspaceRefreshLimit.run(
           target,
           target.interactiveWaiting === true,
-          () => {
+          async () => {
             target.interactiveWaiting = false;
             if (target.closed || this.workspaceTargets.get(target.cwd) !== target) {
               return null;
             }
-            return this.refreshSnapshot(target, request, runRefreshGitCommand);
+            const startedAtMs = Date.now();
+            try {
+              return await this.refreshSnapshot(target, request, runRefreshGitCommand);
+            } finally {
+              this.logSlowRefresh(request.reason, startedAtMs - queuedAtMs, startedAtMs);
+            }
           },
         );
         if (!admittedSnapshot) {
@@ -3430,6 +3436,22 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       throw failure.error;
     }
     return snapshot;
+  }
+
+  /** 時間と件数だけを残す。長い git・gh に上限が要るかをこの記録で決める。 */
+  private logSlowRefresh(reason: string, waitedMs: number, startedAtMs: number): void {
+    const runMs = Date.now() - startedAtMs;
+    if (waitedMs + runMs < 10_000) return;
+    this.logger.warn(
+      {
+        reason,
+        waitedMs,
+        runMs,
+        active: this.workspaceRefreshLimit.activeCount,
+        pending: this.workspaceRefreshLimit.pendingCount,
+      },
+      "workspace_refresh_slow",
+    );
   }
 
   private async refreshSnapshot(
