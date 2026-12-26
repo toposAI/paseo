@@ -2037,4 +2037,58 @@ describe("fewer automatic git and gh reads", () => {
     await settle(() => expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(0));
     service.dispose();
   });
+  test("slow refresh stage timings stay with their own target under concurrency", async () => {
+    vi.useRealTimers();
+    const warns: Array<Record<string, unknown>> = [];
+    const logger = {
+      child: () => logger,
+      debug: vi.fn(),
+      warn: vi.fn((obj: Record<string, unknown>) => {
+        warns.push(obj);
+      }),
+    };
+    const slowCwd = path.resolve("/tmp/stage-slow");
+    const fastCwd = path.resolve("/tmp/stage-fast");
+    const getCheckoutStatus = vi.fn(async (cwd: string) => {
+      await delay(cwd === slowCwd ? 800 : 20);
+      return createCheckoutStatus(cwd);
+    });
+    const service = new WorkspaceGitServiceImpl({
+      logger: logger as unknown as pino.Logger,
+      paseoHome: "/tmp/paseo-test",
+      deps: { ...buildDefaultTestServiceDeps(), getCheckoutStatus },
+    });
+    try {
+      // 制限器4本を長く占有する3件を先に流し、続く2件の waited を押し上げる。
+      const blockers = ["/tmp/block-1", "/tmp/block-2", "/tmp/block-3"].map((cwd) =>
+        service.getSnapshot(cwd, { includeForge: false }),
+      );
+      const slow = service.refresh(slowCwd);
+      const fast = service.refresh(fastCwd);
+      await Promise.all([...blockers, slow, fast]);
+    } finally {
+      service.dispose();
+    }
+    const byCwd = new Map<string, Record<string, unknown>>();
+    for (const w of warns) {
+      if (typeof w.cwd === "string" && (w.cwd === slowCwd || w.cwd === fastCwd)) {
+        byCwd.set(w.cwd, w);
+      }
+    }
+    // 遅い記録が出た件は、段とgit列の値がその cwd のものとして付く。
+    for (const w of byCwd.values()) {
+      expect(typeof w.statusMs).toBe("number");
+      expect(typeof w.gitWaitedMs).toBe("number");
+      expect(typeof w.gitRunMs).toBe("number");
+      expect(typeof w.gitCommands).toBe("number");
+    }
+    const slowWarn = byCwd.get(slowCwd);
+    const fastWarn = byCwd.get(fastCwd);
+    if (slowWarn && fastWarn) {
+      // 共有欄なら速い側の statusMs が遅い側に寄る。target単位なら差が残る。
+      expect(slowWarn.statusMs as number).toBeGreaterThan(fastWarn.statusMs as number);
+      expect(slowWarn.statusMs as number).toBeGreaterThan(300);
+      expect(fastWarn.statusMs as number).toBeLessThan(300);
+    }
+  });
 });

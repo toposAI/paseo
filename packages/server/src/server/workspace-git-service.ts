@@ -59,6 +59,7 @@ import {
 } from "../utils/path.js";
 import {
   createRunGitCommand,
+  createRunGitCommandWithTiming,
   runGitCommand,
   type RunGitCommand,
 } from "../utils/run-git-command.js";
@@ -132,13 +133,26 @@ const WORKING_TREE_KNOWN_DIRECTORIES_MAX = 50_000;
 // retains subprocess and event-loop headroom during large workspace reconciliation bursts.
 export const WORKSPACE_GIT_REFRESH_CONCURRENCY = 4;
 
-function zeroStageMs(): {
+export interface RefreshStageMs {
   factsMs: number;
   statusMs: number;
   shortstatMs: number;
   forgeMs: number;
-} {
-  return { factsMs: 0, statusMs: 0, shortstatMs: 0, forgeMs: 0 };
+  gitWaitedMs: number;
+  gitRunMs: number;
+  gitCommands: number;
+}
+
+export function zeroStageMs(): RefreshStageMs {
+  return {
+    factsMs: 0,
+    statusMs: 0,
+    shortstatMs: 0,
+    forgeMs: 0,
+    gitWaitedMs: 0,
+    gitRunMs: 0,
+    gitCommands: 0,
+  };
 }
 export const WORKSPACE_GIT_OBSERVATION_SETUP_CONCURRENCY = 2;
 export const WORKSPACE_GIT_WATCHER_SUBSCRIBE_TIMEOUT_MS = 10_000;
@@ -495,6 +509,7 @@ interface WorkspaceGitTarget {
   latestSnapshot: WorkspaceGitRuntimeSnapshot | null;
   latestSnapshotLoadedAtMs: number | null;
   latestFacts: CheckoutSnapshotFacts | null;
+  refreshStageMs: RefreshStageMs;
   factsPromise: Promise<CheckoutSnapshotFacts> | null;
   latestFingerprint: string | null;
   lastShellOutAtMs: number | null;
@@ -678,13 +693,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     concurrency: WORKSPACE_GIT_OBSERVATION_SETUP_CONCURRENCY,
     rejectOnClear: true,
   });
-  // 直近のinitial読み込みの段ごと時間。logSlowRefresh が遅い記録へ添える(計測専用)。
-  private lastRefreshStageMs: {
-    factsMs: number;
-    statusMs: number;
-    shortstatMs: number;
-    forgeMs: number;
-  } | null = null;
   private readonly disposeController = new AbortController();
   private disposed = false;
   private disposePromise: Promise<void> | null = null;
@@ -1395,6 +1403,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       latestSnapshot: null,
       latestSnapshotLoadedAtMs: null,
       latestFacts: null,
+      refreshStageMs: zeroStageMs(),
       factsPromise: null,
       latestFingerprint: null,
       lastShellOutAtMs: null,
@@ -3427,7 +3436,19 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         });
       }
       try {
-        const runRefreshGitCommand = createRunGitCommand(`workspace-refresh:${request.reason}`);
+        target.refreshStageMs = zeroStageMs();
+        const runRefreshGitCommand = createRunGitCommandWithTiming(
+          `workspace-refresh:${request.reason}`,
+          ({ waitedMs, runMs }) => {
+            const stage = target.refreshStageMs;
+            target.refreshStageMs = {
+              ...stage,
+              gitWaitedMs: stage.gitWaitedMs + waitedMs,
+              gitRunMs: stage.gitRunMs + runMs,
+              gitCommands: stage.gitCommands + 1,
+            };
+          },
+        );
         const queuedAtMs = Date.now();
         const admittedSnapshot = await this.workspaceRefreshLimit.run(
           target,
@@ -3441,7 +3462,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             try {
               return await this.refreshSnapshot(target, request, runRefreshGitCommand);
             } finally {
-              this.logSlowRefresh(request.reason, startedAtMs - queuedAtMs, startedAtMs);
+              this.logSlowRefresh(target, request.reason, startedAtMs - queuedAtMs, startedAtMs);
             }
           },
         );
@@ -3483,26 +3504,33 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
    * 時間と件数だけを残す。長い git・gh に上限が要るかをこの記録で決める。
    * 段の時間(factsMs/statusMs/shortstatMs/forgeMs)は refreshGitSnapshot /
    * refreshSnapshot が target に積んだ値を、合計だけを出した記録へ添える。
+   * gitWaitedMs/gitRunMs/gitCommands はこの refresh の runRefreshGitCommand が
+   * 積んだ列待ちと実走行の合計(addGitTiming)。呼び出しごとに reset する。
    */
-  private logSlowRefresh(reason: string, waitedMs: number, startedAtMs: number): void {
+  private logSlowRefresh(
+    target: WorkspaceGitTarget,
+    reason: string,
+    waitedMs: number,
+    startedAtMs: number,
+  ): void {
     const runMs = Date.now() - startedAtMs;
     if (waitedMs + runMs < 10_000) return;
-    const stageMs = this.lastRefreshStageMs;
+    const stageMs = target.refreshStageMs;
     this.logger.warn(
       {
+        cwd: target.cwd,
         reason,
         waitedMs,
         runMs,
         active: this.workspaceRefreshLimit.activeCount,
         pending: this.workspaceRefreshLimit.pendingCount,
-        ...(stageMs
-          ? {
-              factsMs: stageMs.factsMs,
-              statusMs: stageMs.statusMs,
-              shortstatMs: stageMs.shortstatMs,
-              forgeMs: stageMs.forgeMs,
-            }
-          : {}),
+        factsMs: stageMs.factsMs,
+        statusMs: stageMs.statusMs,
+        shortstatMs: stageMs.shortstatMs,
+        forgeMs: stageMs.forgeMs,
+        gitWaitedMs: stageMs.gitWaitedMs,
+        gitRunMs: stageMs.gitRunMs,
+        gitCommands: stageMs.gitCommands,
       },
       "workspace_refresh_slow",
     );
@@ -3556,7 +3584,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       await this.refreshForgeSnapshot(target, request, facts, runRefreshGitCommand);
       forgeMs = Date.now() - forgeStartedAtMs;
     }
-    this.lastRefreshStageMs = { ...(this.lastRefreshStageMs ?? zeroStageMs()), forgeMs };
+    target.refreshStageMs = { ...target.refreshStageMs, forgeMs };
 
     const snapshot = this.combineSnapshot(target);
     target.latestSnapshotLoadedAtMs = this.deps.now().getTime();
@@ -3670,7 +3698,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           .catch(() => null)
       : (target.latestGit?.diffStat ?? null);
     const shortstatMs = Date.now() - shortstatStartedAtMs;
-    this.lastRefreshStageMs = { factsMs, statusMs, shortstatMs, forgeMs: 0 };
+    target.refreshStageMs = { ...target.refreshStageMs, factsMs, statusMs, shortstatMs };
 
     target.latestGit = {
       isGit: true,

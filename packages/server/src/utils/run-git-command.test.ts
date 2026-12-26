@@ -656,4 +656,24 @@ describe("runGitCommand", () => {
       expect.objectContaining({ exitCode: 0, stdout: "fourth", truncated: false }),
     ]);
   });
+  it("splits queue wait from run time in timing callbacks", async () => {
+    const { createRunGitCommandWithTiming } = await loadRunGitCommand(1);
+    const timings: Array<{ waitedMs: number; runMs: number }> = [];
+    const timed = createRunGitCommandWithTiming("test-timing", (t) => timings.push(t));
+
+    enqueueSpawnBehaviors(
+      { delayMs: 120, stdoutData: "first" },
+      { delayMs: 10, stdoutData: "second" },
+    );
+    await Promise.all([
+      timed(["status"], { cwd: process.cwd() }),
+      timed(["status"], { cwd: process.cwd() }),
+    ]);
+
+    expect(timings).toHaveLength(2);
+    // 1件目はほぼ待たずに走り、2件目は列で待ってから短く走る。
+    expect(timings[0]!.waitedMs).toBeLessThan(timings[1]!.waitedMs);
+    expect(timings[0]!.runMs).toBeGreaterThan(50);
+    expect(timings[1]!.runMs).toBeLessThan(timings[0]!.runMs);
+  });
 });

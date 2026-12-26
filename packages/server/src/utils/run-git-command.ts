@@ -63,6 +63,11 @@ export interface GitCommandResult<Output = string> {
   signal: NodeJS.Signals | null;
 }
 
+export interface GitCommandTiming {
+  waitedMs: number;
+  runMs: number;
+}
+
 export type RunGitCommand = (
   args: string[],
   options: GitCommandOptions,
@@ -70,6 +75,13 @@ export type RunGitCommand = (
 
 export function createRunGitCommand(provenance: string): RunGitCommand {
   return (args, options) => runGitCommandWithProvenance(args, options, provenance);
+}
+
+export function createRunGitCommandWithTiming(
+  provenance: string,
+  onTiming: (timing: GitCommandTiming) => void,
+): RunGitCommand {
+  return (args, options) => runGitCommandWithProvenance(args, options, provenance, onTiming);
 }
 
 export interface GitCommandMetric {
@@ -263,8 +275,15 @@ function runGitCommandWithProvenance(
   args: string[],
   options: GitCommandOptions,
   provenance?: string,
+  onTiming?: (timing: GitCommandTiming) => void,
 ): Promise<GitCommandResult> {
-  return executeGitCommand(args, options, (output) => output.toString("utf8"), provenance);
+  return executeGitCommand(
+    args,
+    options,
+    (output) => output.toString("utf8"),
+    provenance,
+    onTiming,
+  );
 }
 
 /** Binary stdout preserves cat-file byte framing before text decoding. */
@@ -272,7 +291,7 @@ export function runGitCommandBytes(
   args: string[],
   options: GitCommandOptions,
 ): Promise<GitCommandResult<Buffer>> {
-  return executeGitCommand(args, options, (output) => output);
+  return executeGitCommand(args, options, (output) => output, undefined, undefined);
 }
 
 function executeGitCommand<Output>(
@@ -280,7 +299,20 @@ function executeGitCommand<Output>(
   options: GitCommandOptions,
   decode: (output: Buffer) => Output,
   provenance?: string,
+  onTiming?: (timing: GitCommandTiming) => void,
 ): Promise<GitCommandResult<Output>> {
+  const submittedAtMs = Date.now();
+  const timingState: { reported: boolean; startedAtMs?: number } = { reported: false };
+  const reportTiming = () => {
+    if (!onTiming || timingState.reported) return;
+    timingState.reported = true;
+    const endMs = Date.now();
+    const runStartedAtMs = timingState.startedAtMs ?? endMs;
+    onTiming({
+      waitedMs: Math.max(0, runStartedAtMs - submittedAtMs),
+      runMs: Math.max(0, endMs - runStartedAtMs),
+    });
+  };
   const metricsState = submitGitCommandMetric(args, options.cwd);
   const commandTrace = submitGitCommandTrace(args, options.cwd, {
     active: gitProcessScheduler.activeCount,
@@ -304,6 +336,7 @@ function executeGitCommand<Output>(
       const command = formatGitCommand(args);
       const envOverlay = mergeEnvOverlays(options.env, options.envOverlay);
       const startedAt = Date.now();
+      timingState.startedAtMs = startedAt;
       beginGitCommandMetric(metricsState);
       const logger = typeof options.logger?.trace === "function" ? options.logger : undefined;
       const traceContext = logger
@@ -563,6 +596,9 @@ function executeGitCommand<Output>(
   const promise = gitProcessScheduler.run(startCommand, {
     priority: gitCommandPriority.getStore() ?? "normal",
   });
+  if (onTiming) {
+    void promise.then(reportTiming, reportTiming);
+  }
   gitRuntimeMetrics.observeLimiter(
     gitProcessScheduler.activeCount,
     gitProcessScheduler.pendingCount,
