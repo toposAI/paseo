@@ -2056,10 +2056,15 @@ describe("fewer automatic git and gh reads", () => {
     const service = new WorkspaceGitServiceImpl({
       logger: logger as unknown as pino.Logger,
       paseoHome: "/tmp/paseo-test",
-      deps: { ...buildDefaultTestServiceDeps(), getCheckoutStatus },
+      deps: {
+        ...buildDefaultTestServiceDeps(),
+        getCheckoutStatus,
+        // 閾値を0にして、遅い側も速い側も必ず記録を出す(従来は10秒未満で出なかった)。
+        slowRefreshThresholdMs: 0,
+      },
     });
     try {
-      // 制限器4本を長く占有する3件を先に流し、続く2件の waited を押し上げる。
+      // 制限器4本を20ミリ秒ずつ占有する3件を先に流し、続く2件の waited を押し上げる。
       const blockers = ["/tmp/block-1", "/tmp/block-2", "/tmp/block-3"].map((cwd) =>
         service.getSnapshot(cwd, { includeForge: false }),
       );
@@ -2075,20 +2080,26 @@ describe("fewer automatic git and gh reads", () => {
         byCwd.set(w.cwd, w);
       }
     }
-    // 遅い記録が出た件は、段とgit列の値がその cwd のものとして付く。
-    for (const w of byCwd.values()) {
+    const slowWarn = byCwd.get(slowCwd);
+    const fastWarn = byCwd.get(fastCwd);
+    // 無条件で検査する。記録が出なければここで落ちる(欄を消す・共有欄に戻すと落ちる)。
+    expect(slowWarn).toBeDefined();
+    expect(fastWarn).toBeDefined();
+    for (const w of [slowWarn as Record<string, unknown>, fastWarn as Record<string, unknown>]) {
       expect(typeof w.statusMs).toBe("number");
       expect(typeof w.gitWaitedMs).toBe("number");
       expect(typeof w.gitRunMs).toBe("number");
+      expect(typeof w.gitMaxWaitedMs).toBe("number");
+      expect(typeof w.gitMaxRunMs).toBe("number");
       expect(typeof w.gitCommands).toBe("number");
+      // この経路では測っていない段は null(0ではない)。
+      expect(w.worktreeMs).toBeNull();
+      expect(w.refDerivedMs).toBeNull();
+      expect(w.forgeMs).toBeNull();
     }
-    const slowWarn = byCwd.get(slowCwd);
-    const fastWarn = byCwd.get(fastCwd);
-    if (slowWarn && fastWarn) {
-      // 共有欄なら速い側の statusMs が遅い側に寄る。target単位なら差が残る。
-      expect(slowWarn.statusMs as number).toBeGreaterThan(fastWarn.statusMs as number);
-      expect(slowWarn.statusMs as number).toBeGreaterThan(300);
-      expect(fastWarn.statusMs as number).toBeLessThan(300);
-    }
+    // 共有欄なら速い側の statusMs が遅い側に寄る。各回別の入れ物なら差が残る。
+    expect(slowWarn?.statusMs as number).toBeGreaterThan(fastWarn?.statusMs as number);
+    expect(slowWarn?.statusMs as number).toBeGreaterThan(300);
+    expect(fastWarn?.statusMs as number).toBeLessThan(300);
   });
 });

@@ -134,23 +134,31 @@ const WORKING_TREE_KNOWN_DIRECTORIES_MAX = 50_000;
 export const WORKSPACE_GIT_REFRESH_CONCURRENCY = 4;
 
 export interface RefreshStageMs {
-  factsMs: number;
-  statusMs: number;
-  shortstatMs: number;
-  forgeMs: number;
+  factsMs: number | null;
+  statusMs: number | null;
+  shortstatMs: number | null;
+  forgeMs: number | null;
+  worktreeMs: number | null;
+  refDerivedMs: number | null;
   gitWaitedMs: number;
   gitRunMs: number;
+  gitMaxWaitedMs: number;
+  gitMaxRunMs: number;
   gitCommands: number;
 }
 
 export function zeroStageMs(): RefreshStageMs {
   return {
-    factsMs: 0,
-    statusMs: 0,
-    shortstatMs: 0,
-    forgeMs: 0,
+    factsMs: null,
+    statusMs: null,
+    shortstatMs: null,
+    forgeMs: null,
+    worktreeMs: null,
+    refDerivedMs: null,
     gitWaitedMs: 0,
     gitRunMs: 0,
+    gitMaxWaitedMs: 0,
+    gitMaxRunMs: 0,
     gitCommands: 0,
   };
 }
@@ -454,6 +462,8 @@ interface WorkspaceGitServiceDependencies {
   createWatcherLivenessCanary: typeof createWatcherLivenessCanary;
   now: () => Date;
   monotonicNow: () => number;
+  /** 遅いと記録する閾値(ミリ秒)。既定10秒。試験では0にして必ず記録を出す。 */
+  slowRefreshThresholdMs?: number;
 }
 
 interface WorkspaceGitServiceOptions {
@@ -3436,17 +3446,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         });
       }
       try {
-        target.refreshStageMs = zeroStageMs();
+        // 読み直しごとに別の入れ物を作る。前の回の遅れた git が次の回へ混ざらない。
+        const stageMs: RefreshStageMs = zeroStageMs();
+        target.refreshStageMs = stageMs;
         const runRefreshGitCommand = createRunGitCommandWithTiming(
           `workspace-refresh:${request.reason}`,
           ({ waitedMs, runMs }) => {
-            const stage = target.refreshStageMs;
-            target.refreshStageMs = {
-              ...stage,
-              gitWaitedMs: stage.gitWaitedMs + waitedMs,
-              gitRunMs: stage.gitRunMs + runMs,
-              gitCommands: stage.gitCommands + 1,
-            };
+            stageMs.gitWaitedMs += waitedMs;
+            stageMs.gitRunMs += runMs;
+            stageMs.gitMaxWaitedMs = Math.max(stageMs.gitMaxWaitedMs, waitedMs);
+            stageMs.gitMaxRunMs = Math.max(stageMs.gitMaxRunMs, runMs);
+            stageMs.gitCommands += 1;
           },
         );
         const queuedAtMs = Date.now();
@@ -3460,9 +3470,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             }
             const startedAtMs = Date.now();
             try {
-              return await this.refreshSnapshot(target, request, runRefreshGitCommand);
+              return await this.refreshSnapshot(target, request, runRefreshGitCommand, stageMs);
             } finally {
-              this.logSlowRefresh(target, request.reason, startedAtMs - queuedAtMs, startedAtMs);
+              this.logSlowRefresh(
+                target,
+                request.reason,
+                startedAtMs - queuedAtMs,
+                startedAtMs,
+                stageMs,
+              );
             }
           },
         );
@@ -3501,21 +3517,22 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   /**
-   * 時間と件数だけを残す。長い git・gh に上限が要るかをこの記録で決める。
-   * 段の時間(factsMs/statusMs/shortstatMs/forgeMs)は refreshGitSnapshot /
-   * refreshSnapshot が target に積んだ値を、合計だけを出した記録へ添える。
-   * gitWaitedMs/gitRunMs/gitCommands はこの refresh の runRefreshGitCommand が
-   * 積んだ列待ちと実走行の合計(addGitTiming)。呼び出しごとに reset する。
+   * 時間・件数・cwd を残す。長い git・gh に上限が要るかをこの記録で決める。
+   * 段の時間(factsMs/statusMs/shortstatMs/forgeMs/worktreeMs/refDerivedMs)は各段が
+   * 終わるたびに stageMs へ書き込む。測っていない段は null(0ではない)。
+   * gitWaitedMs/gitRunMs は合計、gitMaxWaitedMs/gitMaxRunMs は1本の最大値。
+   * git の時間は createRunGitCommandWithTiming のコールバックがこの stageMs へ積む。
    */
   private logSlowRefresh(
     target: WorkspaceGitTarget,
     reason: string,
     waitedMs: number,
     startedAtMs: number,
+    stageMs: RefreshStageMs,
   ): void {
     const runMs = Date.now() - startedAtMs;
-    if (waitedMs + runMs < 10_000) return;
-    const stageMs = target.refreshStageMs;
+    const thresholdMs = this.deps.slowRefreshThresholdMs ?? 10_000;
+    if (waitedMs + runMs < thresholdMs) return;
     this.logger.warn(
       {
         cwd: target.cwd,
@@ -3528,8 +3545,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         statusMs: stageMs.statusMs,
         shortstatMs: stageMs.shortstatMs,
         forgeMs: stageMs.forgeMs,
+        worktreeMs: stageMs.worktreeMs,
+        refDerivedMs: stageMs.refDerivedMs,
         gitWaitedMs: stageMs.gitWaitedMs,
         gitRunMs: stageMs.gitRunMs,
+        gitMaxWaitedMs: stageMs.gitMaxWaitedMs,
+        gitMaxRunMs: stageMs.gitMaxRunMs,
         gitCommands: stageMs.gitCommands,
       },
       "workspace_refresh_slow",
@@ -3540,17 +3561,23 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target: WorkspaceGitTarget,
     request: WorkspaceGitRefreshRequest,
     runRefreshGitCommand: RunGitCommand,
+    stageMs: RefreshStageMs,
   ): Promise<WorkspaceGitRuntimeSnapshot> {
     let facts = target.latestFacts;
     if (request.movedRemoteRefs.size > 0 && !request.refreshStructure && !request.refreshWorktree) {
       if (facts?.isGit && target.latestGit?.isGit) {
         try {
-          await this.refreshRefDerivedSnapshot(
-            target,
-            facts,
-            request.movedRemoteRefs,
-            runRefreshGitCommand,
-          );
+          const refDerivedStartedAtMs = Date.now();
+          try {
+            await this.refreshRefDerivedSnapshot(
+              target,
+              facts,
+              request.movedRemoteRefs,
+              runRefreshGitCommand,
+            );
+          } finally {
+            stageMs.refDerivedMs = Date.now() - refDerivedStartedAtMs;
+          }
           return this.combineSnapshot(target);
         } catch (error) {
           this.logger.debug(
@@ -3567,24 +3594,31 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           refreshWorktree: true,
         },
         runRefreshGitCommand,
+        stageMs,
       );
       return this.combineSnapshot(target);
     }
     if (request.refreshStructure || !facts || !target.latestGit) {
-      facts = await this.refreshGitSnapshot(target, request, runRefreshGitCommand);
+      facts = await this.refreshGitSnapshot(target, request, runRefreshGitCommand, stageMs);
     } else if (request.refreshWorktree) {
-      await this.refreshWorktreeSnapshot(target, facts, runRefreshGitCommand);
+      const worktreeStartedAtMs = Date.now();
+      try {
+        await this.refreshWorktreeSnapshot(target, facts, runRefreshGitCommand);
+      } finally {
+        stageMs.worktreeMs = Date.now() - worktreeStartedAtMs;
+      }
     }
     if (!facts) {
-      facts = await this.refreshGitSnapshot(target, request, runRefreshGitCommand);
+      facts = await this.refreshGitSnapshot(target, request, runRefreshGitCommand, stageMs);
     }
-    let forgeMs = 0;
     if (request.includeForge) {
       const forgeStartedAtMs = Date.now();
-      await this.refreshForgeSnapshot(target, request, facts, runRefreshGitCommand);
-      forgeMs = Date.now() - forgeStartedAtMs;
+      try {
+        await this.refreshForgeSnapshot(target, request, facts, runRefreshGitCommand);
+      } finally {
+        stageMs.forgeMs = Date.now() - forgeStartedAtMs;
+      }
     }
-    target.refreshStageMs = { ...target.refreshStageMs, forgeMs };
 
     const snapshot = this.combineSnapshot(target);
     target.latestSnapshotLoadedAtMs = this.deps.now().getTime();
@@ -3660,6 +3694,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target: WorkspaceGitTarget,
     request: WorkspaceGitRefreshRequest,
     runRefreshGitCommand: RunGitCommand,
+    stageMs: RefreshStageMs,
   ): Promise<CheckoutSnapshotFacts> {
     const now = this.deps.now();
     target.lastShellOutAtMs = now.getTime();
@@ -3673,12 +3708,20 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       runGitCommand: runRefreshGitCommand,
     };
     const factsStartedAtMs = Date.now();
-    const facts = await this.loadCheckoutFacts(target, baseContext);
-    const factsMs = Date.now() - factsStartedAtMs;
+    let facts: CheckoutSnapshotFacts;
+    try {
+      facts = await this.loadCheckoutFacts(target, baseContext);
+    } finally {
+      stageMs.factsMs = Date.now() - factsStartedAtMs;
+    }
     const context: CheckoutContext = { ...baseContext, facts };
     const statusStartedAtMs = Date.now();
-    const checkoutStatus = await this.deps.getCheckoutStatus(cwd, context);
-    const statusMs = Date.now() - statusStartedAtMs;
+    let checkoutStatus: Awaited<ReturnType<typeof getCheckoutStatus>>;
+    try {
+      checkoutStatus = await this.deps.getCheckoutStatus(cwd, context);
+    } finally {
+      stageMs.statusMs = Date.now() - statusStartedAtMs;
+    }
     if (!checkoutStatus.isGit) {
       target.latestGit = buildNotGitSnapshot(cwd).git;
       const loadedAtMs = this.deps.now().getTime();
@@ -3690,15 +3733,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
     const refreshWorktree = request.refreshWorktree || target.latestGit === null;
     const shortstatStartedAtMs = Date.now();
-    const diffStat = refreshWorktree
-      ? await this.deps
-          .getCheckoutShortstat(cwd, context, {
-            force: request.force || target.latestGit !== null,
-          })
-          .catch(() => null)
-      : (target.latestGit?.diffStat ?? null);
-    const shortstatMs = Date.now() - shortstatStartedAtMs;
-    target.refreshStageMs = { ...target.refreshStageMs, factsMs, statusMs, shortstatMs };
+    let diffStat: Awaited<ReturnType<typeof getCheckoutShortstat>>;
+    try {
+      diffStat = refreshWorktree
+        ? await this.deps
+            .getCheckoutShortstat(cwd, context, {
+              force: request.force || target.latestGit !== null,
+            })
+            .catch(() => null)
+        : (target.latestGit?.diffStat ?? null);
+    } finally {
+      stageMs.shortstatMs = Date.now() - shortstatStartedAtMs;
+    }
 
     target.latestGit = {
       isGit: true,
