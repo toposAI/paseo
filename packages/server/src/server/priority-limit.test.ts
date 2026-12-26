@@ -1,0 +1,47 @@
+import { expect, test } from "vitest";
+
+import { createPriorityLimit } from "./priority-limit.js";
+
+function setup() {
+  const limit = createPriorityLimit(1);
+  const order: string[] = [];
+  let release = () => {};
+  const blocker = limit.run(
+    {},
+    false,
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+  );
+  const add = (name: string, urgent: boolean, key: object = {}) =>
+    limit.run(key, urgent, () => void order.push(name));
+  return { limit, order, add, blocker, release: () => release() };
+}
+
+test("an urgent task and a promoted task pass the background queue", async () => {
+  const { limit, order, add, release } = setup();
+  const key = {};
+  const tasks = [add("bg1", false), add("bg2", false, key), add("user", true)];
+  limit.promote(key);
+  await Promise.resolve();
+  release();
+  await Promise.all(tasks);
+  expect(order).toEqual(["user", "bg2", "bg1"]);
+});
+
+test("clearQueue rejects waiting tasks", async () => {
+  const { limit, add, release, blocker } = setup();
+  const waiting = add("bg", false);
+  await Promise.resolve();
+  limit.clearQueue();
+  await expect(waiting).rejects.toThrow("cleared");
+  release();
+  await blocker;
+});
+
+test("a failing task frees its slot", async () => {
+  const limit = createPriorityLimit(1);
+  await expect(limit.run({}, false, () => Promise.reject(new Error("x")))).rejects.toThrow("x");
+  await expect(limit.run({}, false, () => 1)).resolves.toBe(1);
+});

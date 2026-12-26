@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { LRUCache } from "lru-cache";
 import { CheckoutDiffCache } from "./checkout-diff-cache.js";
+import { createPriorityLimit } from "./priority-limit.js";
 import pLimit from "p-limit";
 import type pino from "pino";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
@@ -337,11 +338,15 @@ export type WorkspaceGitWorktreeInfo = PaseoWorktreeInfo;
 
 export type WorkspaceGitSnapshotOptions =
   | {
+      /** 画面が返事を待っている読み取り。裏の更新より先に順番を取る。 */
+      priority?: "interactive";
       force?: false;
       includeForge?: boolean;
       reason?: string;
     }
   | {
+      /** 画面が返事を待っている読み取り。裏の更新より先に順番を取る。 */
+      priority?: "interactive";
       force: true;
       includeForge?: boolean;
       reason: string;
@@ -360,6 +365,7 @@ export interface WorkspaceGitCheckoutReadOptions {
 }
 
 interface WorkspaceGitRefreshRequest {
+  interactive?: boolean;
   force: boolean;
   refreshStructure: boolean;
   refreshWorktree: boolean;
@@ -458,6 +464,7 @@ class WorkspaceGitWatcherSubscriptionTimeoutError extends Error {
 }
 
 interface WorkspaceGitTarget {
+  interactiveWaiting?: boolean;
   cwd: string;
   listeners: Set<WorkspaceGitListener>;
   workingTreeWatchTarget: WorkingTreeWatchTarget | null;
@@ -641,10 +648,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly fileObserver: FileObserver;
   private readonly deps: WorkspaceGitServiceDependencies;
   private readonly forgeResolver: ForgeResolver;
-  private readonly workspaceRefreshLimit = pLimit({
-    concurrency: WORKSPACE_GIT_REFRESH_CONCURRENCY,
-    rejectOnClear: true,
-  });
+  private readonly workspaceRefreshLimit = createPriorityLimit(WORKSPACE_GIT_REFRESH_CONCURRENCY);
   private readonly workspaceObservationSetupLimit = pLimit({
     concurrency: WORKSPACE_GIT_OBSERVATION_SETUP_CONCURRENCY,
     rejectOnClear: true,
@@ -3227,6 +3231,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target: WorkspaceGitTarget,
     request: WorkspaceGitRefreshRequest,
   ): Promise<WorkspaceGitRuntimeSnapshot> {
+    if (request.interactive) {
+      // 裏の更新として順番待ち中の同じ作業フォルダに相乗りするときは、列の先へ移す。
+      target.interactiveWaiting = true;
+      this.workspaceRefreshLimit.promote(target);
+    }
+
     if (target.refreshState.status === "in-flight") {
       const active = target.refreshState.request;
       const addsWork =
@@ -3273,6 +3283,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
     const force = options?.force === true;
     return {
+      interactive: options?.priority === "interactive",
       force,
       refreshStructure: true,
       refreshWorktree: true,
@@ -3376,12 +3387,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       }
       try {
         const runRefreshGitCommand = createRunGitCommand(`workspace-refresh:${request.reason}`);
-        const admittedSnapshot = await this.workspaceRefreshLimit(() => {
-          if (target.closed || this.workspaceTargets.get(target.cwd) !== target) {
-            return null;
-          }
-          return this.refreshSnapshot(target, request, runRefreshGitCommand);
-        });
+        const admittedSnapshot = await this.workspaceRefreshLimit.run(
+          target,
+          target.interactiveWaiting === true,
+          () => {
+            target.interactiveWaiting = false;
+            if (target.closed || this.workspaceTargets.get(target.cwd) !== target) {
+              return null;
+            }
+            return this.refreshSnapshot(target, request, runRefreshGitCommand);
+          },
+        );
         if (!admittedSnapshot) {
           break;
         }
