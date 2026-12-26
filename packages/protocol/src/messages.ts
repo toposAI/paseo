@@ -2902,6 +2902,15 @@ export const ClientHeartbeatMessageSchema = z.object({
   lastActivityAt: z.string(),
   appVisible: z.boolean(),
   appVisibilityChangedAt: z.string().optional(),
+  // Live timeline receive delay since the previous heartbeat (numbers only).
+  timelineLag: z
+    .object({
+      count: z.number(),
+      maxMs: z.number(),
+      slowCount: z.number(),
+      maxFrameWaitMs: z.number(),
+    })
+    .optional(),
 });
 
 export const PingMessageSchema = z.object({

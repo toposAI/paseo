@@ -1,3 +1,4 @@
+import { drainTimelineLag, type TimelineLag } from "@/timeline/timeline-lag";
 export const HEARTBEAT_INTERVAL_MS = 15_000;
 export const ACTIVITY_HEARTBEAT_THROTTLE_MS = 5_000;
 export const DESKTOP_IDLE_POLL_INTERVAL_MS = 5_000;
@@ -9,6 +10,7 @@ export interface HeartbeatPayload {
   lastActivityAt: string;
   appVisible: boolean;
   appVisibilityChangedAt?: string;
+  timelineLag?: TimelineLag;
 }
 
 export interface HeartbeatClient {
@@ -50,6 +52,7 @@ export function createClientActivityTracker(
 
   function sendHeartbeat(): void {
     if (!client.isConnected) return;
+    const timelineLag = drainTimelineLag();
     client.sendHeartbeat({
       deviceType,
       focusedAgentId,
@@ -57,6 +60,7 @@ export function createClientActivityTracker(
       lastActivityAt: new Date(lastActivityAtMs).toISOString(),
       appVisible,
       appVisibilityChangedAt: new Date(appVisibilityChangedAtMs).toISOString(),
+      ...(timelineLag ? { timelineLag } : {}),
     });
   }
 

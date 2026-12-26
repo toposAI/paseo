@@ -91,6 +91,7 @@ import {
   type WebSocketRuntimeCounters,
   type WebSocketRuntimeDiagnosticSnapshot,
 } from "./websocket/runtime-metrics.js";
+import { TimelineDeliveryTrace } from "./websocket/timeline-delivery-trace.js";
 import { getProcessMemoryDiagnostics, getProcessUptimeSeconds } from "./process-diagnostics.js";
 import {
   CLIENT_SHUTDOWN_RPC_REASON,
@@ -578,6 +579,9 @@ export class VoiceAssistantWebSocketServer {
     | null;
   private serverCapabilities: ServerCapabilities | undefined;
   private readonly runtimeMetrics = new WebSocketRuntimeMetricsWindow();
+  private readonly deliveryTrace = new TimelineDeliveryTrace((fields, message) =>
+    this.logger.info(fields, message),
+  );
   private lastRuntimeMetricsSnapshot: WebSocketRuntimeDiagnosticPayload | null = null;
   private runtimeMetricsInterval: ReturnType<typeof setInterval> | null = null;
   private applicationSocketLeaseInterval: ReturnType<typeof setInterval> | null = null;
@@ -1200,8 +1204,24 @@ export class VoiceAssistantWebSocketServer {
     for (const ws of writableSockets) {
       this.sendFrameToClient(ws, payload, payloadBytes, () => {
         this.runtimeMetrics.recordOutboundMessage(message, ws.bufferedAmount);
+        this.traceTimelineDelivery(ws, message, payloadBytes);
       });
     }
+  }
+
+  private traceTimelineDelivery(ws: WebSocketLike, message: WSOutboundMessage, bytes: number) {
+    if (message.type !== "session" || message.message.type !== "agent_stream") return;
+    const { agentId, seq, timestamp, event } = message.message.payload;
+    this.deliveryTrace.recordSent({
+      agentId,
+      seq: seq ?? null,
+      callId:
+        event.type === "timeline" && event.item.type === "tool_call" ? event.item.callId : null,
+      eventAt: timestamp,
+      bytes,
+      bufferedAmount: ws.bufferedAmount ?? null,
+      deviceType: this.sessions.get(ws)?.session.getClientActivity(ws)?.deviceType ?? null,
+    });
   }
 
   private sendBinaryToClient(ws: WebSocketLike, frame: Uint8Array, reportRejection = true): void {
@@ -2403,6 +2423,9 @@ export class VoiceAssistantWebSocketServer {
     message: Extract<WSInboundMessage, { type: "session" }>,
   ): Promise<void> {
     this.recordInboundSessionRequestType(message.message.type);
+    if (message.message.type === "client_heartbeat" && message.message.timelineLag) {
+      this.deliveryTrace.recordClientLag(message.message.deviceType, message.message.timelineLag);
+    }
     const controlRpc = getControlRpcLogInfo(message.message);
     if (controlRpc) {
       const identity = this.socketIdentities.get(ws);

@@ -1,4 +1,5 @@
 import { useRef, ReactNode, useCallback, useEffect } from "react";
+import { recordTimelineLag } from "@/timeline/timeline-lag";
 import { Buffer } from "buffer";
 import { AppState } from "react-native";
 import { observeOpenWorkspaceAgentIds } from "@/stores/workspace-layout-store";
@@ -378,6 +379,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       if (message.type !== "agent_stream") return;
       const { agentId, event, timestamp, seq, epoch } = message.payload;
       const parsedTimestamp = new Date(timestamp);
+      recordTimelineLag(parsedTimestamp.getTime());
       const streamEvent = event;
       if (
         event.type === "turn_started" ||
