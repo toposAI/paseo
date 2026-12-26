@@ -131,6 +131,15 @@ const WORKING_TREE_KNOWN_DIRECTORIES_MAX = 50_000;
 // Keep whole workspace pipelines below the lower-level Git process pool so daemon control work
 // retains subprocess and event-loop headroom during large workspace reconciliation bursts.
 export const WORKSPACE_GIT_REFRESH_CONCURRENCY = 4;
+
+function zeroStageMs(): {
+  factsMs: number;
+  statusMs: number;
+  shortstatMs: number;
+  forgeMs: number;
+} {
+  return { factsMs: 0, statusMs: 0, shortstatMs: 0, forgeMs: 0 };
+}
 export const WORKSPACE_GIT_OBSERVATION_SETUP_CONCURRENCY = 2;
 export const WORKSPACE_GIT_WATCHER_SUBSCRIBE_TIMEOUT_MS = 10_000;
 const WATCH_RECOVERY_BASE_DELAY_MS = 30_000;
@@ -669,6 +678,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     concurrency: WORKSPACE_GIT_OBSERVATION_SETUP_CONCURRENCY,
     rejectOnClear: true,
   });
+  // 直近のinitial読み込みの段ごと時間。logSlowRefresh が遅い記録へ添える(計測専用)。
+  private lastRefreshStageMs: {
+    factsMs: number;
+    statusMs: number;
+    shortstatMs: number;
+    forgeMs: number;
+  } | null = null;
   private readonly disposeController = new AbortController();
   private disposed = false;
   private disposePromise: Promise<void> | null = null;
@@ -3463,10 +3479,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return snapshot;
   }
 
-  /** 時間と件数だけを残す。長い git・gh に上限が要るかをこの記録で決める。 */
+  /**
+   * 時間と件数だけを残す。長い git・gh に上限が要るかをこの記録で決める。
+   * 段の時間(factsMs/statusMs/shortstatMs/forgeMs)は refreshGitSnapshot /
+   * refreshSnapshot が target に積んだ値を、合計だけを出した記録へ添える。
+   */
   private logSlowRefresh(reason: string, waitedMs: number, startedAtMs: number): void {
     const runMs = Date.now() - startedAtMs;
     if (waitedMs + runMs < 10_000) return;
+    const stageMs = this.lastRefreshStageMs;
     this.logger.warn(
       {
         reason,
@@ -3474,6 +3495,14 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         runMs,
         active: this.workspaceRefreshLimit.activeCount,
         pending: this.workspaceRefreshLimit.pendingCount,
+        ...(stageMs
+          ? {
+              factsMs: stageMs.factsMs,
+              statusMs: stageMs.statusMs,
+              shortstatMs: stageMs.shortstatMs,
+              forgeMs: stageMs.forgeMs,
+            }
+          : {}),
       },
       "workspace_refresh_slow",
     );
@@ -3521,9 +3550,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (!facts) {
       facts = await this.refreshGitSnapshot(target, request, runRefreshGitCommand);
     }
+    let forgeMs = 0;
     if (request.includeForge) {
+      const forgeStartedAtMs = Date.now();
       await this.refreshForgeSnapshot(target, request, facts, runRefreshGitCommand);
+      forgeMs = Date.now() - forgeStartedAtMs;
     }
+    this.lastRefreshStageMs = { ...(this.lastRefreshStageMs ?? zeroStageMs()), forgeMs };
 
     const snapshot = this.combineSnapshot(target);
     target.latestSnapshotLoadedAtMs = this.deps.now().getTime();
@@ -3611,9 +3644,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       logger: this.logger,
       runGitCommand: runRefreshGitCommand,
     };
+    const factsStartedAtMs = Date.now();
     const facts = await this.loadCheckoutFacts(target, baseContext);
+    const factsMs = Date.now() - factsStartedAtMs;
     const context: CheckoutContext = { ...baseContext, facts };
+    const statusStartedAtMs = Date.now();
     const checkoutStatus = await this.deps.getCheckoutStatus(cwd, context);
+    const statusMs = Date.now() - statusStartedAtMs;
     if (!checkoutStatus.isGit) {
       target.latestGit = buildNotGitSnapshot(cwd).git;
       const loadedAtMs = this.deps.now().getTime();
@@ -3624,6 +3661,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
 
     const refreshWorktree = request.refreshWorktree || target.latestGit === null;
+    const shortstatStartedAtMs = Date.now();
     const diffStat = refreshWorktree
       ? await this.deps
           .getCheckoutShortstat(cwd, context, {
@@ -3631,6 +3669,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           })
           .catch(() => null)
       : (target.latestGit?.diffStat ?? null);
+    const shortstatMs = Date.now() - shortstatStartedAtMs;
+    this.lastRefreshStageMs = { factsMs, statusMs, shortstatMs, forgeMs: 0 };
 
     target.latestGit = {
       isGit: true,
