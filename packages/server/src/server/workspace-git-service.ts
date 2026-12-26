@@ -48,6 +48,7 @@ import { parseGitRevParsePath } from "../utils/git-rev-parse-path.js";
 import {
   createPathContainmentMatcher,
   type PathContainmentMatcher,
+  createBatchRealpathRelativizer,
   createRealpathAwarePathMatcher,
   getRealpathAwareRelativePath,
   isPathInsideRoot,
@@ -2545,8 +2546,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
     const matchesRepoGitRoot = createRealpathAwarePathMatcher(target.repoGitRoot);
 
+    const relativize = createBatchRealpathRelativizer();
+
     for (const event of events) {
-      if (!this.routeRepoMetadataEvent(target, event, matchesRepoGitRoot, refreshes)) return null;
+      if (!this.routeRepoMetadataEvent(target, event, matchesRepoGitRoot, refreshes, relativize)) {
+        return null;
+      }
     }
 
     return refreshes;
@@ -2557,11 +2562,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     events: FileChange[],
   ): void {
     const workspaceKeys = new Set<string>();
+    const relativize = createBatchRealpathRelativizer();
     for (const event of events) {
-      const commonRelativePath = getRealpathAwareRelativePath(
-        target.repoGitRoot,
-        event.path,
-      )?.replaceAll("\\", "/");
+      const commonRelativePath = relativize(target.repoGitRoot, event.path)?.replaceAll("\\", "/");
       if (commonRelativePath === "config" || commonRelativePath === "info/exclude") {
         for (const workspaceKey of target.workspaceKeys) workspaceKeys.add(workspaceKey);
         continue;
@@ -2571,8 +2574,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         if (
           facts?.isGit &&
           facts.absoluteGitDir &&
-          getRealpathAwareRelativePath(facts.absoluteGitDir, event.path)?.replaceAll("\\", "/") ===
-            "config.worktree"
+          relativize(facts.absoluteGitDir, event.path)?.replaceAll("\\", "/") === "config.worktree"
         ) {
           workspaceKeys.add(workspaceKey);
         }
@@ -2612,10 +2614,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     event: FileChange,
     matchesRepoGitRoot: ReturnType<typeof createRealpathAwarePathMatcher>,
     refreshes: Map<string, RepoMetadataWorkspaceRefresh>,
+    relativize: ReturnType<typeof createBatchRealpathRelativizer>,
   ): boolean {
-    if (this.routePrivateGitDirEvent(target, event, matchesRepoGitRoot, refreshes)) return true;
+    if (this.routePrivateGitDirEvent(target, event, matchesRepoGitRoot, refreshes, relativize))
+      return true;
 
-    const commonRelativePath = getRealpathAwareRelativePath(target.repoGitRoot, event.path);
+    const commonRelativePath = relativize(target.repoGitRoot, event.path);
     const effect = classifyGitMetadataPath("common", commonRelativePath ?? "");
     switch (effect.kind) {
       case "ignore":
@@ -2669,6 +2673,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     event: FileChange,
     matchesRepoGitRoot: ReturnType<typeof createRealpathAwarePathMatcher>,
     refreshes: Map<string, RepoMetadataWorkspaceRefresh>,
+    relativize: ReturnType<typeof createBatchRealpathRelativizer>,
   ): boolean {
     let matched = false;
     for (const workspaceKey of target.workspaceKeys) {
@@ -2676,7 +2681,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       if (!facts?.isGit || !facts.absoluteGitDir || matchesRepoGitRoot(facts.absoluteGitDir)) {
         continue;
       }
-      const relativePath = getRealpathAwareRelativePath(facts.absoluteGitDir, event.path);
+      const relativePath = relativize(facts.absoluteGitDir, event.path);
       if (relativePath === null) continue;
       matched = true;
       const effect = classifyGitMetadataPath("worktree", relativePath);

@@ -146,9 +146,13 @@ export function normalizePathForIdentity(value: string): string {
  * must keep those two operations coupled.
  */
 export function getRealpathAwareRelativePath(root: string, candidate: string): string | null {
-  const rootVariants = collectPathVariants(root);
-  const candidateVariants = collectPathVariants(candidate);
+  return relativePathAcrossVariants(collectPathVariants(root), collectPathVariants(candidate));
+}
 
+function relativePathAcrossVariants(
+  rootVariants: string[],
+  candidateVariants: string[],
+): string | null {
   for (const rootVariant of rootVariants) {
     for (const candidateVariant of candidateVariants) {
       const relativePath = getRelativePathInsideRoot(rootVariant, candidateVariant);
@@ -157,6 +161,26 @@ export function getRealpathAwareRelativePath(root: string, candidate: string): s
   }
 
   return null;
+}
+
+/**
+ * `getRealpathAwareRelativePath` と同じ結果を返すが、同じパスの realpath は1回しか引かない。
+ * 控えはシンボリックリンクの張り替えを見ないので、1回の同期処理の中だけで使い捨てる
+ * (await をまたいだり、フィールドに持ったりしない)。
+ */
+export function createBatchRealpathRelativizer(
+  resolve: (value: string) => string[] = resolveRealpathVariants,
+): (root: string, candidate: string) => string | null {
+  const cache = new Map<string, string[]>();
+  const variants = (value: string): string[] => {
+    let found = cache.get(value);
+    if (!found) {
+      found = Array.from(new Set([value, ...resolve(value)]));
+      cache.set(value, found);
+    }
+    return found;
+  };
+  return (root, candidate) => relativePathAcrossVariants(variants(root), variants(candidate));
 }
 
 export function isRealpathInsideRoot(root: string, candidate: string): boolean {
