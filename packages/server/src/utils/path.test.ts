@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -7,8 +7,10 @@ import {
   areEquivalentPaths,
   createPathContainmentMatcher,
   createPathEquivalenceMatcher,
+  createRealpathContainmentMatcher,
   getRealpathAwareRelativePath,
   isPathInsideRoot,
+  isRealpathInsideRoot,
 } from "./path.js";
 
 describe("path equivalence", () => {
@@ -117,5 +119,70 @@ describe("indexed path containment", () => {
     const empty = createPathContainmentMatcher({ roots: [], compareAsWindows: false });
     expect(empty.matches("/repo/file")).toBe(false);
     expect(empty.matchesExact("/repo/file")).toBe(false);
+  });
+});
+
+describe("createRealpathContainmentMatcher", () => {
+  function withTree(run: (base: string) => void): void {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "paseo-containment-")));
+    try {
+      mkdirSync(join(base, "repo", "ignored"), { recursive: true });
+      symlinkSync(join(base, "repo"), join(base, "link"), "dir");
+      run(base);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }
+
+  test.skipIf(process.platform === "win32")("answers like isRealpathInsideRoot", () => {
+    withTree((base) => {
+      writeFileSync(join(base, "repo", "ignored", "a"), "");
+      writeFileSync(join(base, "repo", "kept"), "");
+      symlinkSync(join(base, "repo", "ignored"), join(base, "repo", "alias"), "dir");
+      for (const root of [join(base, "repo", "ignored"), join(base, "link", "ignored")]) {
+        const matches = createRealpathContainmentMatcher({
+          roots: [root],
+          compareAsWindows: false,
+        });
+        for (const candidate of [
+          join(base, "repo", "ignored"),
+          join(base, "repo", "ignored", "a"),
+          join(base, "link", "ignored", "a"),
+          join(base, "repo", "alias", "a"),
+          join(base, "repo", "ignored", "deleted"),
+          join(base, "link", "ignored", "deleted"),
+          join(base, "repo", "kept"),
+          join(base, "repo", "ignored-sibling"),
+        ]) {
+          expect([root, candidate, matches(candidate)]).toEqual([
+            root,
+            candidate,
+            isRealpathInsideRoot(root, candidate),
+          ]);
+        }
+      }
+    });
+  });
+
+  test("resolves each root once and a candidate at most once", () => {
+    const roots = Array.from({ length: 558 }, (_, index) => `/repo/ignored-${index}`);
+    let resolutions = 0;
+    const matches = createRealpathContainmentMatcher({
+      roots,
+      exact: ["/repo"],
+      compareAsWindows: false,
+      resolve: () => {
+        resolutions += 1;
+        return [];
+      },
+    });
+    expect(resolutions).toBe(559);
+    for (let index = 0; index < 200; index += 1) {
+      expect(matches(`/repo/src/file-${index}`)).toBe(false);
+    }
+    expect(resolutions).toBe(759);
+    expect(matches("/repo/ignored-557/output.js")).toBe(true);
+    expect(matches("/repo")).toBe(true);
+    expect(resolutions).toBe(759);
   });
 });

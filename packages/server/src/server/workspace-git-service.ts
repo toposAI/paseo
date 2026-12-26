@@ -51,9 +51,10 @@ import {
   type PathContainmentMatcher,
   createBatchRealpathRelativizer,
   createRealpathAwarePathMatcher,
+  createRealpathContainmentMatcher,
+  normalizePathForIdentity,
   getRealpathAwareRelativePath,
   isPathInsideRoot,
-  isRealpathInsideRoot,
   looksLikeDefiniteWindowsPath,
 } from "../utils/path.js";
 import {
@@ -520,6 +521,19 @@ interface RepoMetadataWorkspaceRefresh {
   queueIfBusy: boolean;
 }
 
+// Directory metadata changes at the watch root do not change Git state. FSEvents may emit
+// these when every changed descendant was ignored.
+function createIrrelevantEventPathMatcher(
+  watchPath: string,
+  ignoredDirectories: Set<string>,
+): (path: string) => boolean {
+  return createRealpathContainmentMatcher({
+    roots: [join(watchPath, ".git"), ...ignoredDirectories],
+    exact: [watchPath],
+    compareAsWindows: looksLikeDefiniteWindowsPath(watchPath),
+  });
+}
+
 interface WorkingTreeWatchTarget {
   cwd: string;
   watchPath: string;
@@ -527,6 +541,8 @@ interface WorkingTreeWatchTarget {
   subscription: FileObserverSubscription | null;
   ignoredDirectories: Set<string>;
   excludedDirectoryMatcher: PathContainmentMatcher;
+  // Events that cannot change Git state: the watch root itself, `.git`, ignored trees.
+  isIrrelevantEventPath: (path: string) => boolean;
   // What the live subscription actually accepted, as of the last successful
   // `updateIgnore`/subscribe — the full resolved ignore list (the watch root's
   // `.git` plus gitignore-derived `ignoredDirectories`), not just
@@ -1519,6 +1535,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         roots: [...ignoredDirectories],
         compareAsWindows: looksLikeDefiniteWindowsPath(watchPath),
       }),
+      isIrrelevantEventPath: createIrrelevantEventPathMatcher(watchPath, ignoredDirectories),
       appliedIgnoreList: [],
       ignoredDirectoriesRefreshPromise: null,
       ignoredDirectoriesRefreshRequested: false,
@@ -2104,24 +2121,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target: WorkingTreeWatchTarget,
     events: FileChange[],
   ): boolean {
-    const gitDir = join(target.watchPath, ".git");
-    const matchesWatchPath = createRealpathAwarePathMatcher(target.watchPath);
-    return events.some((event) => {
-      // Directory metadata changes at the watch root do not change Git state.
-      // FSEvents may emit these when every changed descendant was ignored.
-      if (matchesWatchPath(event.path)) {
-        return false;
-      }
-      if (isRealpathInsideRoot(gitDir, event.path)) {
-        return false;
-      }
-      for (const ignoredDirectory of target.ignoredDirectories) {
-        if (isRealpathInsideRoot(ignoredDirectory, event.path)) {
-          return false;
-        }
-      }
-      return true;
-    });
+    // One batch often repeats a path; each is looked at once.
+    const paths = new Set(events.map((event) => event.path));
+    for (const path of paths) {
+      if (!target.isIrrelevantEventPath(path)) return true;
+    }
+    return false;
   }
 
   private refreshWorkingTreeIgnoredDirectories(target: WorkingTreeWatchTarget): Promise<void> {
@@ -2196,6 +2201,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         roots: [...ignoredDirectories],
         compareAsWindows: looksLikeDefiniteWindowsPath(target.watchPath),
       });
+      target.isIrrelevantEventPath = createIrrelevantEventPathMatcher(
+        target.watchPath,
+        ignoredDirectories,
+      );
       this.pruneKnownDirectories(target);
     }
     if (target.fallbackPolling) {
@@ -2372,7 +2381,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const ignore = getPrunedGitMetadataPaths("common").map((path) =>
       join(target.repoGitRoot, path),
     );
-    const matchesRepoGitRoot = createRealpathAwarePathMatcher(target.repoGitRoot);
+    // Pruned paths may not exist yet, so spell them under the resolved git root as well.
+    const resolvedGitRoot = normalizePathForIdentity(target.repoGitRoot);
+    const isIrrelevantEventPath = createRealpathContainmentMatcher({
+      roots: [
+        ...ignore,
+        ...getPrunedGitMetadataPaths("common").map((path) => join(resolvedGitRoot, path)),
+      ],
+      exact: [target.repoGitRoot],
+      compareAsWindows: looksLikeDefiniteWindowsPath(target.repoGitRoot),
+    });
     const canary = this.deps.createWatcherLivenessCanary(target.repoGitRoot);
     let openedSubscription: FileObserverSubscription | null = null;
     let abandoned = false;
@@ -2419,11 +2437,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           if (liveEvents.length === 0) {
             return;
           }
-          const relevantEvents = liveEvents.filter(
-            (event) =>
-              !matchesRepoGitRoot(event.path) &&
-              ignore.every((ignoredPath) => !isRealpathInsideRoot(ignoredPath, event.path)),
-          );
+          const relevantEvents = liveEvents.filter((event) => !isIrrelevantEventPath(event.path));
           if (relevantEvents.length > 0) {
             const immediateEvents = target.fetchInFlight
               ? relevantEvents.filter((event) => {
@@ -2548,7 +2562,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     events: FileChange[],
   ): Map<string, RepoMetadataWorkspaceRefresh> | null {
     const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
-    const matchesRepoGitRoot = createRealpathAwarePathMatcher(target.repoGitRoot);
+    const matchRepoGitRoot = createRealpathAwarePathMatcher(target.repoGitRoot);
+    const matched = new Map<string, boolean>();
+    // Asked once per event per workspace; resolve each git dir once per batch.
+    const matchesRepoGitRoot = (candidate: string): boolean => {
+      let result = matched.get(candidate);
+      if (result === undefined) {
+        result = matchRepoGitRoot(candidate);
+        matched.set(candidate, result);
+      }
+      return result;
+    };
 
     const relativize = createBatchRealpathRelativizer();
 

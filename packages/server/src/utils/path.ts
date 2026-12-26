@@ -128,6 +128,34 @@ export function createPathContainmentMatcher({
   };
 }
 
+/**
+ * True when `candidate` is one of `exact`, or is one of `roots` or lies beneath one, comparing
+ * raw and resolved forms like `isRealpathInsideRoot` does. Roots are resolved once, here, so
+ * build a new matcher whenever the list changes. A candidate is resolved only when its raw
+ * string does not already match.
+ */
+export function createRealpathContainmentMatcher({
+  roots,
+  exact = [],
+  compareAsWindows,
+  resolve = resolveRealpathVariants,
+}: PathContainmentOptions & {
+  exact?: Iterable<string>;
+  resolve?: (value: string) => string[];
+}): (candidate: string) => boolean {
+  const variants = (value: string) => [value, ...resolve(value)];
+  const inside = createPathContainmentMatcher({
+    roots: Array.from(roots).flatMap(variants),
+    compareAsWindows,
+  });
+  const exactly = createPathContainmentMatcher({
+    roots: Array.from(exact).flatMap(variants),
+    compareAsWindows,
+  });
+  const matches = (value: string) => inside.matches(value) || exactly.matchesExact(value);
+  return (candidate) => matches(candidate) || resolve(candidate).some(matches);
+}
+
 export function isPathInsideRoot(root: string, candidate: string): boolean {
   if (pathContainmentChecks !== null) pathContainmentChecks += 1;
   return getRelativePathInsideRoot(root, candidate) !== null;
