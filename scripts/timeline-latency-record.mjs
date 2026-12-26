@@ -6,6 +6,7 @@ export function createProbeRecorder({ write, maxRecords = 5_000, maxPending = 5_
   const written = new Map();
   const pending = new Map();
   const done = [];
+  const seen = new Map();
   let count = 0;
 
   function remember(map, key, value) {
@@ -34,7 +35,9 @@ export function createProbeRecorder({ write, maxRecords = 5_000, maxPending = 5_
       if (payload.event?.type !== "timeline" || item?.type !== "tool_call") return;
       const phase = item.status === "running" ? "call" : "result";
       const key = `${item.callId}:${phase}`;
-      if (pending.has(key)) return;
+      // A long running call sends progress updates later: only the first event is a delivery sample.
+      if (seen.has(key)) return;
+      remember(seen, key, true);
       remember(pending, key, {
         agentId: payload.agentId,
         callId: item.callId,

@@ -29,3 +29,22 @@ test("records only times, ids and sizes, up to the cap", () => {
   assert.ok(!lines.join("").includes("secret"));
   assert.equal(recorder.summary().writeToReceiveMs.max, 200);
 });
+
+test("later progress updates of the same call are not new samples", () => {
+  const lines = [];
+  const recorder = createProbeRecorder({ write: (line) => lines.push(line) });
+  const update = (at) =>
+    recorder.received(
+      {
+        agentId: "agent",
+        timestamp: new Date(at).toISOString(),
+        event: { type: "timeline", item: { type: "tool_call", callId: "a", status: "running" } },
+      },
+      at,
+    );
+  update(1000);
+  recorder.flush(10_000);
+  update(40_000);
+  recorder.flush(60_000);
+  assert.equal(lines.length, 1);
+});
