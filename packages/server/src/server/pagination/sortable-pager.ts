@@ -51,6 +51,27 @@ export class SortablePager<TItem, K extends string> {
     return this.config.getId(left).localeCompare(this.config.getId(right));
   }
 
+  /**
+   * `compare` と同じ並びを返す。並べ替えの値は1件につき1回だけ計算する(1万件超の一覧で
+   * 比較のたびに日付を読み直さないため)。控えはこの呼び出しの中だけで、次へ持ち越さない。
+   */
+  sorted(items: readonly TItem[], sort: readonly SortSpec<K>[]): TItem[] {
+    return items
+      .map((item) => ({
+        item,
+        id: this.config.getId(item),
+        values: sort.map((spec) => this.config.getSortValue(item, spec.key)),
+      }))
+      .sort((left, right) => {
+        for (let i = 0; i < sort.length; i += 1) {
+          const base = compareValues(left.values[i], right.values[i]);
+          if (base !== 0) return sort[i].direction === "asc" ? base : -base;
+        }
+        return left.id.localeCompare(right.id);
+      })
+      .map((entry) => entry.item);
+  }
+
   compareWithCursor(item: TItem, cursor: DecodedCursor<K>, sort: readonly SortSpec<K>[]): number {
     for (const spec of sort) {
       const leftValue = this.config.getSortValue(item, spec.key);

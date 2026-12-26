@@ -5573,8 +5573,7 @@ export class Session {
     };
 
     const search = agentDirectorySearchQuery(request);
-    let candidates = [...agents];
-    candidates.sort((left, right) => this.agentsPager.compare(left, right, sort));
+    let candidates = this.agentsPager.sorted(agents, sort);
     const cursorToken = request.page?.cursor;
     if (cursorToken) {
       const cursor = this.decodeAgentCursor(cursorToken, sort);
