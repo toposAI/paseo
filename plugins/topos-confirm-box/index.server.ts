@@ -184,6 +184,7 @@ import {
   threadAccessById,
 } from "./server/thread-liveness.js";
 import { listAllAgents } from "./server/agent-pages.js";
+import { createArchivedPageCache } from "./server/archived-page-cache.js";
 import {
   applyOpenCards,
   applyStateDots,
@@ -354,6 +355,7 @@ function notifyNote(dest: string | null, notified: boolean): string {
 }
 
 export default function contribute(server: PluginServerContext) {
+  const readArchivedPage = createArchivedPageCache();
   // 自動出題(モデルを呼ばない)。**最初にハンドラが呼ばれた時点**で始める: プラグインのサーバーは
   // `contribute` の時点では PaseoApi を持たず、行の貼り先(スレ)も画面が開いて読み込まれるまで
   // 触れないため。デーモン再起動後は判断カードの行が1本も無く、行の画面(CardDirectRow)も
@@ -750,20 +752,6 @@ export default function contribute(server: PluginServerContext) {
     // 登録簿に載らないスレの取り込みが途中で切れた・取れなかった(一部のスレが出ない)。
     let threadsIncomplete = false;
     try {
-      // 印付け(`thread-archived`)に使う一覧。アーカイブ済みを含む1ページだけ見る既存の作りなので、
-      // 200件より古いアーカイブ済みスレは印が付かない(既存の残差。出口レビュー round3 指摘1で
-      // 「親の判定用とは分ける」判断)。取れなければ空で代用する(印なし=押せるまま)。
-      // 既定の一覧を先に1回引く必要はない(取れないときの代わりに使っていたが、空と同じ扱いで足りる。
-      // 出口レビュー round1 指摘7a)。
-      let forAccess: { entries: { agent: ListedAgentLike }[] } = { entries: [] };
-      try {
-        const withArchived = await ctx.paseo.agents.list({
-          filter: { includeArchived: true, includeBackground: true },
-        });
-        forAccess = { entries: withArchived.entries };
-      } catch {
-        // アーカイブ込みを引けない: 印は付かない(閉じたスレは押せるまま)。
-      }
       // 開けるかの判定と行の取り込みに使う一覧は**全ページ**辿る。アーカイブ済みは含めない
       // (親の判定は `archivedAt` で落とすので要らない。含めると増え続ける履歴で頁数の上限に当たり、
       // 「後から建てた子司令塔ほど開けない親」という元の症状が戻る。出口レビュー round3 指摘1)。
@@ -779,6 +767,27 @@ export default function contribute(server: PluginServerContext) {
         pagedAgents = null;
         // 1ページ分で代用する。後ろのページに居る親は「開けない親」に見えるので、画面に理由を出す。
         parentsUnknown = true;
+      }
+      // 印付け(`thread-archived`)に使う一覧。アーカイブ済みを含む1ページだけ見る既存の作りなので、
+      // 200件より古いアーカイブ済みスレは印が付かない(既存の残差。出口レビュー round3 指摘1で
+      // 「親の判定用とは分ける」判断)。取れなければ空で代用する(印なし=押せるまま)。
+      // 既定の一覧を先に1回引く必要はない(取れないときの代わりに使っていたが、空と同じ扱いで足りる。
+      // 出口レビュー round1 指摘7a)。
+      let forAccess: { entries: { agent: ListedAgentLike }[] } = { entries: [] };
+      const fetchArchivedPage = async (): Promise<ListedAgentLike[]> => {
+        const page = await ctx.paseo.agents.list({
+          filter: { includeArchived: true, includeBackground: true },
+        });
+        return page.entries.map((e) => e.agent);
+      };
+      try {
+        // 生きている一覧が取れた回は控えを使う(毎回引くと全スレの組み直しが走る)。
+        const listed = pagedAgents
+          ? await readArchivedPage(pagedAgents, rows.map((row) => row.agentId), fetchArchivedPage)
+          : await fetchArchivedPage();
+        forAccess = { entries: listed.map((agent) => ({ agent })) };
+      } catch {
+        // アーカイブ込みを引けない: 印は付かない(閉じたスレは押せるまま)。
       }
       const finalAgents: ListedAgentLike[] = pagedAgents ?? forAccess.entries.map((e) => e.agent);
       // ファイルの `coordinator_id` は古い id を指し続けることがあるので、閉じた司令塔は落とす。
