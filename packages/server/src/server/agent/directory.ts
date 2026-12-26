@@ -26,6 +26,39 @@ export class AgentDirectory {
     return !(await this.deps.workspaces.get(agent.workspaceId))?.background;
   }
 
+  async listForWorkspace(
+    workspaceId: string,
+    filter?: {
+      labels?: Record<string, string>;
+      includeArchived?: boolean;
+      includeBackground?: boolean;
+      includeUnavailablePersisted?: boolean;
+    },
+  ): Promise<AgentSnapshotPayload[]> {
+    const live = this.deps.manager.listAgents();
+    const liveIds = new Set(live.map((agent) => agent.id));
+    const labels = Object.entries(filter?.labels ?? {});
+    const matches = (agent: {
+      archivedAt?: string | null;
+      workspaceId?: string;
+      labels?: Record<string, string>;
+    }) =>
+      agent.workspaceId === workspaceId &&
+      (filter?.includeArchived || !agent.archivedAt) &&
+      labels.every(([key, value]) => agent.labels?.[key] === value);
+    const stored = (await this.deps.storage.listByWorkspace(workspaceId))
+      .filter((record) => !record.internal && !liveIds.has(record.id) && matches(record))
+      .filter(
+        (record) =>
+          filter?.includeUnavailablePersisted || this.deps.isStoredProviderAvailable(record),
+      )
+      .map((record) => this.deps.projectStored(record));
+    const active = await Promise.all(
+      live.filter(matches).map((agent) => this.deps.projectLive(agent)),
+    );
+    return [...active, ...stored].filter((agent) => this.deps.isProviderVisible(agent.provider));
+  }
+
   async list(filter?: {
     labels?: Record<string, string>;
     includeArchived?: boolean;

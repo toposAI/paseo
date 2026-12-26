@@ -1122,10 +1122,7 @@ export class Session {
       projectStored: (record) => this.buildStoredAgentPayload(record),
       isProviderVisible: (provider) => this.isProviderVisibleToClient(provider),
       isStoredProviderAvailable: (record) =>
-        isStoredAgentProviderAvailable(
-          record,
-          new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
-        ),
+        isStoredAgentProviderAvailable(record, this.registeredProviderIdSet()),
     });
     this.agentUpdates = createAgentUpdatesService({
       includesWorkspace: (agent, includeBackground) =>
@@ -2106,11 +2103,15 @@ export class Session {
     return this.enrichAgentPayload(toAgentPayload(agent));
   }
 
+  private registeredProviderIdSet(): ReadonlySet<string> {
+    return new Set(this.providerSnapshotManager.listRegisteredProviderIds());
+  }
+
   private buildStoredAgentPayload(
     record: StoredAgentRecord,
-    registeredProviderIds = new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
+    registeredProviderIds?: ReadonlySet<string>,
   ): AgentSnapshotPayload {
-    return buildStoredAgentPayload(record, registeredProviderIds);
+    return buildStoredAgentPayload(record, registeredProviderIds ?? this.registeredProviderIdSet());
   }
 
   private isProviderVisibleToClient(provider: string): boolean {
@@ -5321,6 +5322,13 @@ export class Session {
     return this.agentDirectory.list(filter);
   }
 
+  private listAgentPayloadsForWorkspace(
+    workspaceId: string,
+    filter?: Parameters<AgentDirectory["listForWorkspace"]>[1],
+  ): Promise<AgentSnapshotPayload[]> {
+    return this.agentDirectory.listForWorkspace(workspaceId, filter);
+  }
+
   private async resolveAgentIdentifier(
     identifier: string,
   ): Promise<{ ok: true; agentId: string } | { ok: false; notFound: boolean; error: string }> {
@@ -7617,30 +7625,6 @@ export class Session {
   ): Promise<void> {
     const { requestId, workspaceId } = request;
     const requestedWorkspaceIds = Array.isArray(workspaceId) ? workspaceId : [workspaceId];
-    let agents: AgentSnapshotPayload[];
-    try {
-      agents = await this.listAgentPayloads({ includeBackground: true });
-    } catch (error) {
-      const message = getErrorMessage(error);
-      const results = requestedWorkspaceIds.map((requestedWorkspaceId) => ({
-        workspaceId: requestedWorkspaceId,
-        clearedAgentIds: [],
-        success: false,
-        error: message,
-      }));
-      this.emit({
-        type: "workspace.clear_attention.response",
-        payload: {
-          requestId,
-          workspaceId,
-          clearedAgentIds: [],
-          results,
-          success: false,
-          error: message,
-        },
-      });
-      return;
-    }
     const results: Array<{
       workspaceId: string;
       clearedAgentIds: string[];
@@ -7659,9 +7643,11 @@ export class Session {
         // Clearing attention is scoped to the workspace that OWNS the agent, by
         // workspaceId — never by comparing cwd strings. A sibling workspace
         // sharing the same directory keeps its own agents' attention.
+        const agents = await this.listAgentPayloadsForWorkspace(workspace.workspaceId, {
+          includeBackground: true,
+        });
         const clearableAgentIds = agents
           .filter((agent) => !agent.archivedAt)
-          .filter((agent) => agent.workspaceId === workspace.workspaceId)
           .filter((agent) => agent.requiresAttention === true)
           .filter((agent) => (agent.pendingPermissions?.length ?? 0) === 0)
           .filter((agent) => agent.attentionReason !== "permission")
@@ -7759,7 +7745,8 @@ export class Session {
         throw new Error(`Workspace not found: ${workspaceId}`);
       }
 
-      const agents = (await this.listAgentPayloads({ includeBackground: true })).filter((agent) =>
+      const allAgents = await this.listAgentPayloads({ includeBackground: true });
+      const agents = allAgents.filter((agent) =>
         this.isProviderVisibleToClient(agent.provider),
       );
       const agentsById = new Map(agents.map((agent) => [agent.id, agent] as const));
