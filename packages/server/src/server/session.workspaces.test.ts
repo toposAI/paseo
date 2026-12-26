@@ -1717,6 +1717,7 @@ test("workspace clear attention clears stored-only agents and responds", async (
   let storedRecord = makeStoredAgent({
     id: "stored-agent-1",
     cwd: REPO_CWD,
+    workspaceId: workspace.workspaceId,
     updatedAt: "2026-03-30T15:00:00.000Z",
     requiresAttention: true,
     attentionReason: "finished",
@@ -1730,20 +1731,15 @@ test("workspace clear attention clears stored-only agents and responds", async (
   session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
   session.agentStorage.get = async (agentId: string) =>
     agentId === storedRecord.id ? storedRecord : null;
+  session.agentStorage.listByWorkspace = async (workspaceId: string) =>
+    workspaceId === workspace.workspaceId && storedRecord.workspaceId === workspaceId
+      ? [storedRecord]
+      : [];
+  (session as unknown as { providerSnapshotManager: { listRegisteredProviderIds: () => string[] } })
+    .providerSnapshotManager.listRegisteredProviderIds = () => ["codex"];
   session.agentStorage.upsert = async (record: unknown) => {
     storedRecord = record as StoredAgentRecord;
   };
-  session.listAgentPayloads = async () => [
-    makeAgent({
-      id: storedRecord.id,
-      cwd: storedRecord.cwd,
-      workspaceId: workspace.workspaceId,
-      status: "closed",
-      updatedAt: storedRecord.updatedAt,
-      requiresAttention: true,
-      attentionReason: "finished",
-    }),
-  ];
 
   await session.handleMessage({
     type: "workspace.clear_attention.request",
@@ -1766,6 +1762,97 @@ test("workspace clear attention clears stored-only agents and responds", async (
   if (agentUpdate.payload.kind === "upsert") {
     expect(agentUpdate.payload.agent.requiresAttention).toBe(false);
   }
+});
+
+test("workspace clear attention does not clear a child in another workspace", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const workspaceA = createPersistedWorkspaceRecord({
+    workspaceId: "ws-repo-a",
+    projectId: "/tmp/repo-a",
+    cwd: "/tmp/repo-a",
+    kind: "directory",
+    displayName: "repo-a",
+    createdAt: "2026-03-30T15:00:00.000Z",
+    updatedAt: "2026-03-30T15:00:00.000Z",
+  });
+  const workspaceB = createPersistedWorkspaceRecord({
+    workspaceId: "ws-repo-b",
+    projectId: "/tmp/repo-b",
+    cwd: "/tmp/repo-b",
+    kind: "directory",
+    displayName: "repo-b",
+    createdAt: "2026-03-30T15:00:00.000Z",
+    updatedAt: "2026-03-30T15:00:00.000Z",
+  });
+  const projects = [workspaceA, workspaceB].map((workspace) =>
+    createPersistedProjectRecord({
+      projectId: workspace.projectId,
+      rootPath: workspace.cwd,
+      kind: "non_git",
+      displayName: workspace.displayName,
+      createdAt: "2026-03-30T15:00:00.000Z",
+      updatedAt: "2026-03-30T15:00:00.000Z",
+    }),
+  );
+  const storedRecords = new Map<string, StoredAgentRecord>([
+    [
+      "parent-a",
+      makeStoredAgent({
+        id: "parent-a",
+        cwd: workspaceA.cwd,
+        workspaceId: workspaceA.workspaceId,
+        updatedAt: "2026-03-30T15:00:00.000Z",
+        requiresAttention: true,
+        attentionReason: "finished",
+      }),
+    ],
+    [
+      "child-b",
+      makeStoredAgent({
+        id: "child-b",
+        cwd: workspaceB.cwd,
+        workspaceId: workspaceB.workspaceId,
+        updatedAt: "2026-03-30T15:00:00.000Z",
+        labels: { "paseo.parent-agent-id": "parent-a" },
+        requiresAttention: true,
+        attentionReason: "finished",
+      }),
+    ],
+  ]);
+  const session = createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) });
+
+  session.workspaceRegistry.list = async () => [workspaceA, workspaceB];
+  session.workspaceRegistry.get = async (id: string) =>
+    id === workspaceA.workspaceId ? workspaceA : id === workspaceB.workspaceId ? workspaceB : null;
+  session.projectRegistry.list = async () => projects;
+  session.projectRegistry.get = async (id: string) =>
+    projects.find((project) => project.projectId === id) ?? null;
+  session.agentStorage.get = async (agentId: string) => storedRecords.get(agentId) ?? null;
+  session.agentStorage.listByWorkspace = async (workspaceId: string) =>
+    Array.from(storedRecords.values()).filter((record) => record.workspaceId === workspaceId);
+  (session as unknown as { providerSnapshotManager: { listRegisteredProviderIds: () => string[] } })
+    .providerSnapshotManager.listRegisteredProviderIds = () => ["codex"];
+  session.agentStorage.upsert = async (record: unknown) => {
+    const storedRecord = record as StoredAgentRecord;
+    storedRecords.set(storedRecord.id, storedRecord);
+  };
+
+  await session.handleMessage({
+    type: "workspace.clear_attention.request",
+    workspaceId: workspaceA.workspaceId,
+    requestId: "req-1",
+  });
+
+  expect(storedRecords.get("parent-a")?.requiresAttention).toBe(false);
+  expect(storedRecords.get("child-b")?.requiresAttention).toBe(true);
+  expect(storedRecords.get("child-b")?.attentionReason).toBe("finished");
+  expect(findByType(emitted, "workspace.clear_attention.response").payload).toMatchObject({
+    requestId: "req-1",
+    workspaceId: workspaceA.workspaceId,
+    clearedAgentIds: ["parent-a"],
+    success: true,
+    error: null,
+  });
 });
 
 test("workspace clear attention responds with an error instead of timing out", async () => {
@@ -1943,6 +2030,7 @@ test("workspace clear attention can clear multiple workspaces in one request", a
       makeStoredAgent({
         id: `stored-agent-${index + 1}`,
         cwd: workspace.cwd,
+        workspaceId: workspace.workspaceId,
         updatedAt: "2026-03-30T15:00:00.000Z",
         requiresAttention: true,
         attentionReason: "finished",
@@ -1958,23 +2046,14 @@ test("workspace clear attention can clear multiple workspaces in one request", a
   session.projectRegistry.get = async (id: string) =>
     projects.find((project) => project.projectId === id) ?? null;
   session.agentStorage.get = async (agentId: string) => storedRecords.get(agentId) ?? null;
+  session.agentStorage.listByWorkspace = async (workspaceId: string) =>
+    Array.from(storedRecords.values()).filter((record) => record.workspaceId === workspaceId);
+  (session as unknown as { providerSnapshotManager: { listRegisteredProviderIds: () => string[] } })
+    .providerSnapshotManager.listRegisteredProviderIds = () => ["codex"];
   session.agentStorage.upsert = async (record: unknown) => {
     const storedRecord = record as StoredAgentRecord;
     storedRecords.set(storedRecord.id, storedRecord);
   };
-  session.listAgentPayloads = async () =>
-    Array.from(storedRecords.values()).map((record) => {
-      const owner = workspaces.find((workspace) => workspace.cwd === record.cwd);
-      return makeAgent({
-        id: record.id,
-        cwd: record.cwd,
-        ...(owner ? { workspaceId: owner.workspaceId } : {}),
-        status: "closed",
-        updatedAt: record.updatedAt,
-        requiresAttention: record.requiresAttention,
-        attentionReason: record.attentionReason,
-      });
-    });
 
   await session.handleMessage({
     type: "workspace.clear_attention.request",

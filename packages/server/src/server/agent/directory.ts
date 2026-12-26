@@ -11,9 +11,12 @@ export class AgentDirectory {
       storage: AgentStorage;
       workspaces: Pick<WorkspaceRegistry, "get" | "list">;
       projectLive(agent: ManagedAgent): Promise<AgentSnapshotPayload>;
-      projectStored(record: StoredAgentRecord): AgentSnapshotPayload;
+      projectStored(record: StoredAgentRecord, validProviders: ReadonlySet<string>): AgentSnapshotPayload;
       isProviderVisible(provider: string): boolean;
-      isStoredProviderAvailable(record: StoredAgentRecord): boolean;
+      isStoredProviderAvailable(record: StoredAgentRecord, validProviders: ReadonlySet<string>): boolean;
+      // One snapshot per list call. Built fresh on each call (never cached across
+      // calls) so a provider registration change is picked up immediately.
+      registeredProviderIds(): ReadonlySet<string>;
     },
   ) {}
 
@@ -35,6 +38,7 @@ export class AgentDirectory {
       includeUnavailablePersisted?: boolean;
     },
   ): Promise<AgentSnapshotPayload[]> {
+    const validProviders = this.deps.registeredProviderIds();
     const live = this.deps.manager.listAgents();
     const liveIds = new Set(live.map((agent) => agent.id));
     const labels = Object.entries(filter?.labels ?? {});
@@ -50,9 +54,10 @@ export class AgentDirectory {
       .filter((record) => !record.internal && !liveIds.has(record.id) && matches(record))
       .filter(
         (record) =>
-          filter?.includeUnavailablePersisted || this.deps.isStoredProviderAvailable(record),
+          filter?.includeUnavailablePersisted ||
+          this.deps.isStoredProviderAvailable(record, validProviders),
       )
-      .map((record) => this.deps.projectStored(record));
+      .map((record) => this.deps.projectStored(record, validProviders));
     const active = await Promise.all(
       live.filter(matches).map((agent) => this.deps.projectLive(agent)),
     );
@@ -65,6 +70,7 @@ export class AgentDirectory {
     includeBackground?: boolean;
     includeUnavailablePersisted?: boolean;
   }): Promise<AgentSnapshotPayload[]> {
+    const validProviders = this.deps.registeredProviderIds();
     const live = this.deps.manager.listAgents();
     const liveIds = new Set(live.map((agent) => agent.id));
     const labels = Object.entries(filter?.labels ?? {});
@@ -87,9 +93,10 @@ export class AgentDirectory {
       .filter((record) => !record.internal && !liveIds.has(record.id) && matches(record))
       .filter(
         (record) =>
-          filter?.includeUnavailablePersisted || this.deps.isStoredProviderAvailable(record),
+          filter?.includeUnavailablePersisted ||
+          this.deps.isStoredProviderAvailable(record, validProviders),
       )
-      .map((record) => this.deps.projectStored(record));
+      .map((record) => this.deps.projectStored(record, validProviders));
     const active = await Promise.all(
       live.filter(matches).map((agent) => this.deps.projectLive(agent)),
     );

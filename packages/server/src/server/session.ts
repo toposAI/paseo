@@ -1119,10 +1119,12 @@ export class Session {
       storage: this.agentStorage,
       workspaces: this.workspaceRegistry,
       projectLive: (agent) => this.buildAgentPayload(agent),
-      projectStored: (record) => this.buildStoredAgentPayload(record),
+      projectStored: (record, validProviders) =>
+        this.buildStoredAgentPayload(record, validProviders),
       isProviderVisible: (provider) => this.isProviderVisibleToClient(provider),
-      isStoredProviderAvailable: (record) =>
-        isStoredAgentProviderAvailable(record, this.registeredProviderIdSet()),
+      isStoredProviderAvailable: (record, validProviders) =>
+        isStoredAgentProviderAvailable(record, validProviders),
+      registeredProviderIds: () => this.registeredProviderIdSet(),
     });
     this.agentUpdates = createAgentUpdatesService({
       includesWorkspace: (agent, includeBackground) =>
@@ -7745,8 +7747,7 @@ export class Session {
         throw new Error(`Workspace not found: ${workspaceId}`);
       }
 
-      const allAgents = await this.listAgentPayloads({ includeBackground: true });
-      const agents = allAgents.filter((agent) =>
+      const agents = (await this.listAgentPayloads({ includeBackground: true })).filter((agent) =>
         this.isProviderVisibleToClient(agent.provider),
       );
       const agentsById = new Map(agents.map((agent) => [agent.id, agent] as const));

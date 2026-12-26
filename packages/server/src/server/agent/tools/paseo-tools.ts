@@ -2018,17 +2018,12 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
         workspaces: options.workspaceRegistry,
         projectLive: (snapshot) =>
           serializeSnapshotWithMetadata(agentStorage, snapshot, childLogger),
-        projectStored: (record) =>
-          buildStoredAgentPayload(
-            record,
-            new Set(providerSnapshotManager.listRegisteredProviderIds()),
-          ),
+        projectStored: (record, validProviders) => buildStoredAgentPayload(record, validProviders),
         isProviderVisible: () => true,
-        isStoredProviderAvailable: (record) =>
-          isStoredAgentProviderAvailable(
-            record,
-            new Set(providerSnapshotManager.listRegisteredProviderIds()),
-          ),
+        isStoredProviderAvailable: (record, validProviders) =>
+          isStoredAgentProviderAvailable(record, validProviders),
+        registeredProviderIds: () =>
+          new Set(providerSnapshotManager.listRegisteredProviderIds()),
       });
       const agents = (await directory.list({ includeBackground, includeArchived }))
         .map(toAgentListItemPayload)
