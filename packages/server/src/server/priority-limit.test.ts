@@ -45,3 +45,13 @@ test("a failing task frees its slot", async () => {
   await expect(limit.run({}, false, () => Promise.reject(new Error("x")))).rejects.toThrow("x");
   await expect(limit.run({}, false, () => 1)).resolves.toBe(1);
 });
+
+test("a background task still runs while urgent tasks keep arriving", async () => {
+  const { order, add, release } = setup();
+  const tasks = [add("bg", false)];
+  for (let i = 1; i <= 6; i++) tasks.push(add(`u${i}`, true));
+  await Promise.resolve();
+  release();
+  await Promise.all(tasks);
+  expect(order).toEqual(["u1", "u2", "u3", "u4", "bg", "u5", "u6"]);
+});

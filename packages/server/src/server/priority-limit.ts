@@ -2,6 +2,9 @@
  * 同時実行の上限つきの順番待ち。urgent は通常の待ちより先に入る(実行中の仕事は止めない)。
  * clearQueue は待っている仕事を失敗にする(黙って宙づりにしない)。
  */
+// urgent が続いても、通常の待ちはこの回数に1回は進む。
+const MAX_URGENT_STREAK = 4;
+
 export function createPriorityLimit(concurrency: number) {
   interface Waiting {
     key: object;
@@ -11,11 +14,16 @@ export function createPriorityLimit(concurrency: number) {
   const urgentQueue: Waiting[] = [];
   const normalQueue: Waiting[] = [];
   let active = 0;
+  // 通常の待ちがある間に urgent を続けて始めた回数。
+  let urgentStreak = 0;
 
   function drain(): void {
     while (active < concurrency) {
-      const next = urgentQueue.shift() ?? normalQueue.shift();
+      const normalDue = urgentStreak >= MAX_URGENT_STREAK && normalQueue.length > 0;
+      const urgent = normalDue ? undefined : urgentQueue.shift();
+      const next = urgent ?? normalQueue.shift();
       if (!next) return;
+      urgentStreak = urgent && normalQueue.length > 0 ? urgentStreak + 1 : 0;
       active += 1;
       next.start();
     }

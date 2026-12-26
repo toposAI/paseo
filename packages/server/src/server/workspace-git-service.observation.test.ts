@@ -1,3 +1,5 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type pino from "pino";
@@ -2605,6 +2607,50 @@ describe("WorkspaceGitService checkout observation", () => {
 
     subscription.unsubscribe();
     service.dispose();
+  });
+
+  test("an ignore refresh re-resolves a retargeted ignored symlink", async () => {
+    const repo = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-ignore-link-")));
+    mkdirSync(path.join(repo, "old"));
+    mkdirSync(path.join(repo, "new"));
+    symlinkSync(path.join(repo, "old"), path.join(repo, "link"));
+    const watcher = createWatcherHarness();
+    const runGitCommand = vi.fn(async (args: string[]) => ({
+      stdout: args[0] === "rev-parse" ? `${repo}\n` : "link/\n",
+      stderr: "",
+      truncated: false,
+      exitCode: 0,
+      signal: null,
+    }));
+    const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
+    const service = createService(watcher, {
+      getCheckoutStatus,
+      getWorkspaceGitSelfHealPhaseMs: () => 1_000,
+      runGitCommand,
+    });
+    const subscription = service.registerWorkspace({ cwd: repo }, vi.fn());
+    await vi.waitFor(() => {
+      expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
+    });
+    const record = getWatcherRecordsForDirectory(watcher, repo)[0];
+
+    unlinkSync(path.join(repo, "link"));
+    symlinkSync(path.join(repo, "new"), path.join(repo, "link"));
+    const listCalls = runGitCommand.mock.calls.length;
+    record?.callback(null, [{ path: path.join(repo, ".gitignore"), type: "update" }]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => {
+      expect(runGitCommand.mock.calls.length).toBeGreaterThan(listCalls);
+      expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
+    });
+    const statusCalls = getCheckoutStatus.mock.calls.length;
+    record?.callback(null, [{ path: path.join(repo, "new", "output.js"), type: "update" }]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(getCheckoutStatus).toHaveBeenCalledTimes(statusCalls);
+
+    subscription.unsubscribe();
+    service.dispose();
+    rmSync(repo, { recursive: true, force: true });
   });
 
   test("ignore events during a refresh trigger a trailing recomputation", async () => {

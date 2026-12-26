@@ -2201,12 +2201,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         roots: [...ignoredDirectories],
         compareAsWindows: looksLikeDefiniteWindowsPath(target.watchPath),
       });
-      target.isIrrelevantEventPath = createIrrelevantEventPathMatcher(
-        target.watchPath,
-        ignoredDirectories,
-      );
       this.pruneKnownDirectories(target);
     }
+    // 一覧が同じでも、リンクの張り替え先は変わり得るので解決し直す。
+    target.isIrrelevantEventPath = createIrrelevantEventPathMatcher(
+      target.watchPath,
+      target.ignoredDirectories,
+    );
     if (target.fallbackPolling) {
       return;
     }
