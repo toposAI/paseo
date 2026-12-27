@@ -48,6 +48,20 @@ export function createPriorityLimit(concurrency: number) {
         drain();
       });
     },
+    /** 待っている同じ key の仕事を取り下げる。実行中・いない key は触らない。戻り値は取り下げたか。 */
+    cancel(key: object): boolean {
+      const qi = normalQueue.findIndex((e) => e.key === key);
+      if (qi >= 0) {
+        normalQueue.splice(qi, 1)[0].cancel();
+        return true;
+      }
+      const ui = urgentQueue.findIndex((e) => e.key === key);
+      if (ui >= 0) {
+        urgentQueue.splice(ui, 1)[0].cancel();
+        return true;
+      }
+      return false;
+    },
     /** 通常の列で待っている同じ key の仕事を urgent の列へ移す。 */
     promote(key: object): void {
       const index = normalQueue.findIndex((entry) => entry.key === key);

@@ -55,3 +55,17 @@ test("a background task still runs while urgent tasks keep arriving", async () =
   await Promise.all(tasks);
   expect(order).toEqual(["u1", "u2", "u3", "u4", "bg", "u5", "u6"]);
 });
+
+test("cancel drops only the waiting task with that key", async () => {
+  const { limit, add, release } = setup();
+  const key = {};
+  const drop = add("drop", false, key);
+  const keep = add("keep", false);
+  await Promise.resolve();
+  expect(limit.cancel(key)).toBe(true);
+  expect(limit.cancel({})).toBe(false);
+  await expect(drop).rejects.toThrow("cleared");
+  release();
+  await expect(keep).resolves.toBeUndefined();
+  expect(limit.pendingCount).toBe(0);
+});

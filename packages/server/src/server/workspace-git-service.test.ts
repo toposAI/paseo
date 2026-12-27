@@ -460,6 +460,44 @@ describe("WorkspaceGitServiceImpl", () => {
     service.dispose();
   });
 
+  test("initial refresh skips the forge read; the poll behind it fills it in", async () => {
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const service = createService({ getPullRequestStatus });
+    const sub = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    await settle(() => expect(service.peekSnapshot(REPO_CWD)).not.toBeNull());
+    expect(getPullRequestStatus).not.toHaveBeenCalled();
+    sub.unsubscribe();
+    service.dispose();
+  });
+
+  test("closing a workspace drops its queued initial refresh", async () => {
+    const cwds = Array.from({ length: WORKSPACE_GIT_REFRESH_CONCURRENCY + 1 }, (_, i) =>
+      path.resolve(`/tmp/queued-init-${i}`),
+    );
+    const gates = new Map(cwds.map((c) => [c, createDeferred<CheckoutStatusGit>()]));
+    const started: string[] = [];
+    const getCheckoutStatus = vi.fn((cwd: string) => {
+      started.push(cwd);
+      const g = gates.get(cwd);
+      return g ? g.promise : Promise.resolve(createCheckoutStatus(cwd));
+    });
+    const service = createService({ getCheckoutStatus });
+    const subs = cwds.map((cwd) => service.registerWorkspace({ cwd }, vi.fn()));
+    await settle(() =>
+      expect(service.getMetrics().workspaceRefreshAdmissionActiveCount).toBe(
+        WORKSPACE_GIT_REFRESH_CONCURRENCY,
+      ),
+    );
+    const last = cwds[cwds.length - 1]!;
+    subs[subs.length - 1]!.unsubscribe();
+    for (const g of gates.values()) g.resolve(createCheckoutStatus(REPO_CWD));
+    await settle(() => expect(service.peekSnapshot(cwds[0]!)).not.toBeNull());
+    expect(service.peekSnapshot(last)).toBeNull();
+    expect(started).not.toContain(last);
+    subs.forEach((s) => s.unsubscribe());
+    service.dispose();
+  });
+
   test("getSnapshot populates github pull request state in the runtime snapshot", async () => {
     const getPullRequestStatus = vi.fn(async () =>
       createPullRequestStatusResult({
