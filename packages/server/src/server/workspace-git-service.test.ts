@@ -475,13 +475,59 @@ describe("WorkspaceGitServiceImpl", () => {
     const second = service.registerWorkspace({ cwd: REPO_CWD }, listener);
     // 前回結果は列に入らず即返る(背景の読み直しが終わる前に見える)。
     expect(service.peekSnapshot(REPO_CWD)?.git.currentBranch).toBe("main");
-    const immediate = await service.getSnapshot(REPO_CWD);
+    const immediate = await service.getSnapshot(REPO_CWD, {
+      priority: "interactive",
+      includeForge: false,
+    });
     expect(immediate.git.currentBranch).toBe("main");
     await settle(() => expect(service.peekSnapshot(REPO_CWD)?.git.currentBranch).toBe("feature"));
     expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(callsWhenClosed);
     second.unsubscribe();
     service.dispose();
   });
+
+  test("closed snapshot is display-only: plain getSnapshot waits and sees changes made while closed", async () => {
+    const gate = createDeferred<CheckoutStatusGit>();
+    let armed = false;
+    let branch = "main";
+    let dirty = false;
+    const getCheckoutStatus = vi.fn(async (cwd: string) => {
+      if (armed) {
+        armed = false;
+        await gate.promise;
+      }
+      return createCheckoutStatus(cwd, { currentBranch: branch, isDirty: dirty });
+    });
+    const service = createService({ getCheckoutStatus });
+    const first = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    await settle(() => expect(service.peekSnapshot(REPO_CWD)?.git.currentBranch).toBe("main"));
+    first.unsubscribe();
+
+    // 閉じている間に変更を足す。開き直しても前回結果は表示用にだけ残す。
+    branch = "feature";
+    dirty = true;
+    armed = true;
+    const second = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    await settle(() => expect(service.peekSnapshot(REPO_CWD)?.git.currentBranch).toBe("main"));
+
+    // (a) 表示用(interactive)は前回結果を即返す。
+    const display = await service.getSnapshot(REPO_CWD, {
+      priority: "interactive",
+      includeForge: false,
+    });
+    expect(display.git.currentBranch).toBe("main");
+    expect(display.git.isDirty).toBe(false);
+
+    // (b) 指定なしは待って「変更あり」を返す(登録直後で初回読み直しの途中でも)。
+    const plainPromise = service.getSnapshot(REPO_CWD, { includeForge: false });
+    gate.resolve(createCheckoutStatus(REPO_CWD, { currentBranch: branch, isDirty: dirty }));
+    const plain = await plainPromise;
+    expect(plain.git.currentBranch).toBe("feature");
+    expect(plain.git.isDirty).toBe(true);
+
+    second.unsubscribe();
+    service.dispose();
+  }, 15000);
 
   test("closed-only background reread does not block an interactive read of another folder", async () => {
     const backgroundCwd = path.resolve("/tmp/background-closed");

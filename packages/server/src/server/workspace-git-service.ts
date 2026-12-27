@@ -522,6 +522,9 @@ interface WorkspaceGitTarget {
   latestSnapshotLoadedAtMs: number | null;
   // 前回結果を即返した後に背景で読み直し中か。同フォルダの重なりを1回にまとめる。
   backgroundRereadInFlight?: boolean;
+  // latestSnapshot が閉じた時の前回結果(置き場由来)か。本物の読み直しが入るまで
+  // 表示用以外(priority なしの getSnapshot)へ渡さない(安全判断の取り違え防止、2026-12-28 ui-6088ca99b7)。
+  latestSnapshotFromClosedCache?: boolean;
   latestFacts: CheckoutSnapshotFacts | null;
   refreshStageMs: RefreshStageMs;
   factsPromise: Promise<CheckoutSnapshotFacts> | null;
@@ -865,13 +868,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     cwd = resolve(cwd);
     const request = this.normalizeRefreshRequest(options, "getSnapshot", true);
     const target = this.ensureWorkspaceTarget(cwd);
-    if (!request.force && target.latestSnapshot) {
+    // 前回結果(閉じた時の置き場由来)は表示用だけ即返す。指定なしの読み取りは従来どおり
+    // 列に入って本物の読み直しを待つ(枝切り替え・取り込み・自動片付けの安全判断が
+    // 古い「変更なし」を拾わないため、2026-12-28 ui-6088ca99b7)。
+    const fromClosedCache = target.latestSnapshotFromClosedCache === true;
+    if (!request.force && target.latestSnapshot && (!fromClosedCache || request.interactive)) {
       return target.latestSnapshot;
     }
-    // 前回結果があれば即返し、後ろで必ず1回読み直す(閉じている間に変わった場合に替わる)。
-    // 応答は列を待たない。背景の読み直し自体は列に入るが通常優先で、開いているフォルダはinteractiveで先に通す。
-    if (!request.force) {
-      const previous = this.closedSnapshotCache.get(cwd);
+    if (!request.force && request.interactive) {
+      const previous = target.latestSnapshot ?? this.closedSnapshotCache.get(cwd);
       if (previous) {
         this.scheduleBackgroundReread(target, request);
         return previous;
@@ -1479,7 +1484,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       // 前回結果があれば即返し(列に入れない)つつ背景で読み直す。無ければ従来どおり初回を読む。
       const previous = this.closedSnapshotCache.get(target.cwd);
       if (previous) {
-        this.rememberSnapshot(target, previous, { notify: false });
+        this.rememberSnapshot(target, previous, { notify: false, fromClosedCache: true });
         this.scheduleBackgroundReread(target, {
           force: false,
           refreshStructure: true,
@@ -3513,6 +3518,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         this.rememberSnapshot(target, target.latestSnapshot, {
           notify: request.notify,
           forceEmit: true,
+          fromClosedCache: target.latestSnapshotFromClosedCache === true,
         });
       }
       try {
@@ -3939,15 +3945,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.rememberSnapshot(target, this.combineSnapshot(target), {
       notify: options?.notify,
       forceEmit: false,
+      fromClosedCache: target.latestSnapshotFromClosedCache === true,
     });
   }
 
   private rememberSnapshot(
     target: WorkspaceGitTarget,
     snapshot: WorkspaceGitRuntimeSnapshot,
-    options?: { forceEmit?: boolean; notify?: boolean },
+    options?: { forceEmit?: boolean; notify?: boolean; fromClosedCache?: boolean },
   ): void {
     target.latestSnapshot = snapshot;
+    target.latestSnapshotFromClosedCache = options?.fromClosedCache === true;
     if (target.listeners.size > 0) {
       this.updateForgePrStatusPollForTarget(target);
     }
