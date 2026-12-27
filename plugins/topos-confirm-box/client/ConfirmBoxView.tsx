@@ -93,6 +93,14 @@ import { useUfcFlow } from "./useUfcFlow.js";
 import { nextOpen } from "../shared/ufc-flow.js";
 import { isUiFinalCheck } from "../shared/ui-final-check.js";
 import {
+  LIST_PAGE_SIZE,
+  hasMoreItems,
+  limitToInclude,
+  nextLimit,
+  pagedSlice,
+  resetLimit,
+} from "../shared/list-page.js";
+import {
   UI_SCOPES,
   UI_SCOPE_LABELS,
   filterByScope,
@@ -110,6 +118,8 @@ import type {
   ReportRowView,
 } from "../shared/contract.js";
 
+/** 確認箱の一覧は優先度順に上位5件から出し、「次の5件を見る」で全件に届く。 */
+const PAGE_SIZE = LIST_PAGE_SIZE;
 const REFRESH_MS = 30_000;
 /** 押した直後、「受け取りました」を見せてからカードを一覧から畳むまでの最短時間。
  *  サーバーの返事や次の一覧取得(最大30秒)は待たない(2026-11-09 ユーザー指示
@@ -207,6 +217,11 @@ export function ConfirmBoxView({
   const [showDone, setShowDone] = useState(false);
   // 判断印(`judgment: true`)の無い旧形式(選択肢つき)は既定では出さない。押した時だけ並べる。
   const [legacyOff, setLegacyOff] = useState(true);
+  // 一覧の表示数。絞り込み・並び順が変わったら先頭へ戻す。
+  const [listLimit, setListLimit] = useState(resetLimit);
+  useEffect(() => {
+    setListLimit(resetLimit());
+  }, [prio, sortNew, showDone, legacyOff, uiScope]);
 
   const lastOpen = useRef<number | null>(null);
   const reload = useCallback(async () => {
@@ -913,6 +928,13 @@ export function ConfirmBoxView({
   // 上部の「UI変更 / それ以外 / 全て」。件数は他の絞り込み後の行で数える(押したときの件数と一致させる)。
   const scopeNumbers = useMemo(() => scopeCounts(baseRows), [baseRows]);
   const visible = useMemo(() => filterByScope(baseRows, uiScope), [baseRows, uiScope]);
+  // 画面に出すのは上位 listLimit 件だけ。件数表示・バッジは全件数のまま。
+  const pagedVisible = useMemo(() => pagedSlice(visible, listLimit), [visible, listLimit]);
+  const hasMore = hasMoreItems(visible.length, listLimit);
+  const showMore = useCallback(
+    () => setListLimit((n) => nextLimit(visible.length, n)),
+    [visible.length],
+  );
   // 判断タブのバッジは**いま一覧に出ているカード数**。別の RPC の数を出すと、絞り込み・返事待ち・
   // ノート化前の行の差で「バッジ1・一覧4」になる(2026-11-21 ユーザー指摘)。データ取得前だけ RPC の数。
   const shownCounts = useMemo(
@@ -963,6 +985,12 @@ export function ConfirmBoxView({
     [ufcItems, ufc.flow.unread],
   );
   const ufcNextExists = nextOpen(ufcIds, ufc.flow.current, ufc.flow.waiting) !== null;
+  // 画面に出ていないカードが current になったら、含むまで表示を広げる。
+  const currentIndex = ufc.flow.current ? visible.findIndex((v) => v.id === ufc.flow.current) : -1;
+  useEffect(() => {
+    if (currentIndex < 0) return;
+    setListLimit((n) => limitToInclude(currentIndex, n));
+  }, [currentIndex]);
   // 返事を読んだ(=そのカードの会話を開いた)ときだけ「見た」と台帳へ書く。
   // 画面に並んでいるだけでは既読にしない: 再読み込み・絞り込み切替で印が消えてしまうため(2026-11-05)。
   const seenRpc = useRpc(cardChatSeenRpc);
@@ -1043,10 +1071,13 @@ export function ConfirmBoxView({
   const chooseUfc = ufc.choose;
   const jumpToUfc = useCallback(
     (id: string) => {
+      // 件数行から6件目以降へ跳ぶときは、先に表示を広げる。
+      const idx = visible.findIndex((v) => v.id === id);
+      if (idx >= 0) setListLimit((n) => limitToInclude(idx, n));
       chooseUfc(id);
       markSeen(id);
     },
-    [chooseUfc, markSeen],
+    [chooseUfc, markSeen, visible],
   );
 
   const chip = (label: string, on: boolean, press: () => void) => (
@@ -1183,7 +1214,7 @@ export function ConfirmBoxView({
           onSelect={jumpToUfc}
         />
         <View style={listCols > 1 ? s.grid : s.listBox} onLayout={onListLayout}>
-          {visible.map((item) => {
+          {pagedVisible.map((item) => {
             const isClosing = closing.includes(item.id);
             const isUfc = isUiFinalCheck(item) && item.kind === "box";
             return (
@@ -1248,6 +1279,17 @@ export function ConfirmBoxView({
             );
           })}
         </View>
+        {hasMore ? (
+          <>
+            <Text style={s.muted}>
+              {pagedVisible.length}件表示中・全{visible.length}件
+              {sortNew ? "(新しい順)" : "(優先度の高い順)"}
+            </Text>
+            <Pressable accessibilityRole="button" style={s.btn} onPress={showMore}>
+              <Text style={s.btnText}>次の{PAGE_SIZE}件を見る</Text>
+            </Pressable>
+          </>
+        ) : null}
       </View>
     );
   }
