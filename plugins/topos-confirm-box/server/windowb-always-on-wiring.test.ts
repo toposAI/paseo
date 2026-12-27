@@ -19,20 +19,68 @@ const panelSource = readFileSync(join(root, "client", "WindowBInstructions.tsx")
 const sharedSource = readFileSync(join(root, "shared", "windowb-instructions.ts"), "utf8");
 
 test("窓口Bのスレを開いたら自動で出す指定と、右カラムに置ける指定が揃っている", () => {
-  const start = clientSource.indexOf("id: WINDOWB_PANEL_ID,");
+  const start = clientSource.indexOf("function registerWindowBPanel");
   assert.ok(start >= 0, "addWorkspacePanel に「指示一覧」の面板がある");
   const body = clientSource.slice(start, clientSource.indexOf("});", start));
   assert.match(body, /locations: \["workspace", "right"\]/, "右カラムに置ける");
+  assert.match(body, /agentId\s*\n/, "解決したIDを覚えてから分岐する(未解決の空では付けない)");
   assert.match(
     body,
-    /autoOpen: \{ whenAgentIds: \[WINDOW_B_AGENT_ID\](, edgeSwipe: true)? \}/,
-    "窓口Bのスレのときだけ自動で出す",
+    /autoOpen: \{ whenAgentIds: \[agentId\], edgeSwipe: true \}/,
+    "窓口Bのスレのときだけ自動で出す(解決したID)",
   );
   // 2026-10-30: 右端スワイプと会話の上の帯も、窓口Bのスレだけを指す。
   assert.match(body, /edgeSwipe: true/, "狭い画面の右端スワイプで開く");
-  assert.match(body, /band: \{ whenAgentIds: \[WINDOW_B_AGENT_ID\], Component: WindowBBand \}/);
-  // スレID は台帳と同じ定数(窓口B の固定ID)。別名で書き直さない。
-  assert.match(sharedSource, /WINDOW_B_AGENT_ID = "c153ffd0-7509-4e21-adb2-86ef22f10c82"/);
+  assert.match(body, /band: \{ whenAgentIds: \[agentId\], Component: WindowBBand \}/);
+  assert.match(
+    body,
+    /\.\.\.\(agentId[\s\S]*?: \{\}\)/,
+    "ID未解決のときは autoOpen/band を付けない(ホストは空IDで throw する)",
+  );
+  // スレID は直書きしない。サーバーが役の登録を読む(shared/windowb-instructions.ts に定数は無い)。
+  assert.doesNotMatch(sharedSource, /WINDOW_B_AGENT_ID\s*=/);
+  assert.doesNotMatch(sharedSource, /c153ffd0-7509-4e21-adb2-86ef22f10c82/);
+  assert.match(clientSource, /windowBAgentRpc/, "登録解決のRPCを呼ぶ");
+});
+
+test("登録のスレが一覧に無いときは理由を分けて出す(純関数へ委譲)", () => {
+  assert.match(
+    clientSource,
+    /searchWindowBWorkspaceInListings\(windowBCandidateIds, listings\)/,
+    "巡回結果を純関数へ渡す",
+  );
+  assert.match(
+    clientSource,
+    /windowBCandidateIds\.length === 0\) return null/,
+    "候補が空なら探索せず登録側の理由を残す(1a)",
+  );
+  assert.doesNotMatch(clientSource, /pickFromCandidates/, "IDの決定は探索側に一本化(3a)");
+  assert.match(clientSource, /windowBSearchNoticeAfter\(/, "探索側の理由を純関数で置き換える");
+  assert.match(clientSource, /windowBSearchInFlight/, "進行中の探索は1本を共有する");
+  assert.match(
+    clientSource,
+    /windowBShouldShareSearch\(windowBSearchInFlightGeneration, windowBSearchGeneration\)/,
+    "共有するのは世代が同じ探索だけ",
+  );
+  assert.match(
+    clientSource,
+    /windowBSearchGeneration/,
+    "候補が変わったら古い探索結果を捨てる(世代)",
+  );
+  assert.match(clientSource, /pages >= 10/, "ページ10回の上限を超えたら確かめられない扱い");
+  assert.match(
+    clientSource,
+    /listings\.push\(await listWindowBHost\(host\)\)/,
+    "オンラインでない/引けなかったホストも数える(listWindowBHost から entries: null が返る)",
+  );
+  // 理由の1行は側欄の補助文と同じ部品か色にする(foregroundMuted)。
+  assert.match(clientSource, /theme\.colors\.foregroundMuted/, "理由の1行は薄い色");
+  assert.match(clientSource, /setWindowBNotice\(windowBOpenNotice\(\)\)/, "理由を側欄の状態へ移す");
+  assert.match(
+    clientSource,
+    /windowBNotice \? <Text/,
+    "理由の1行を側欄へ出す(押して開けないときに見える)",
+  );
 });
 
 test("iPhone の入口(「指示」ボタン)は残っていて、窓口Bのワークスペースにだけ出る", () => {

@@ -37,13 +37,19 @@ import {
   PRIORITY_PANEL_ID,
   PRIORITY_PANEL_TITLE,
 } from "./client/PriorityPanel";
-import { WINDOW_B_AGENT_ID } from "./shared/windowb-instructions";
 import { onBoxChanged } from "./client/events";
 import { watchBoxSignal } from "./client/change-signal";
 import { setSidebarMode, useSidebarMode } from "./client/sidebar-mode";
 import { setScreenOpener } from "./client/screens";
 import { SIDEBAR_SECTION_LABELS } from "./shared/sidebar-section-mode";
-import { boxSignalRpc, confirmBoxCountRpc } from "./shared/contract";
+import { boxSignalRpc, confirmBoxCountRpc, windowBAgentRpc } from "./shared/contract";
+import {
+  searchWindowBWorkspaceInListings,
+  windowBDisplayedNotice,
+  windowBSearchNoticeAfter,
+  windowBShouldShareSearch,
+  type WindowBHostListing,
+} from "./shared/windowb-instructions";
 import {
   FOOTER_TABS,
   BOX_TAB_SCREEN_ID,
@@ -238,9 +244,16 @@ function useBugBadge(): number | undefined {
  * ヘッダボタン(各ワークスペースの確認箱ポップオーバー)の登録もここで行う
  * (この行は どの幅でも必ず描かれるので、登録の入口として常駐する)。
  */
-function Sidebar({ currentScreen, openScreen }: PluginSidebarItemProps) {
+function Sidebar({ currentScreen, openScreen, theme }: PluginSidebarItemProps) {
   const n = useBugBadge();
-  return <SidebarWithHeaderButton currentScreen={currentScreen} openScreen={openScreen} n={n} />;
+  return (
+    <SidebarWithHeaderButton
+      currentScreen={currentScreen}
+      openScreen={openScreen}
+      n={n}
+      theme={theme}
+    />
+  );
 }
 
 /**
@@ -252,11 +265,16 @@ function SidebarWithHeaderButton({
   currentScreen,
   openScreen,
   n,
-}: Pick<PluginSidebarItemProps, "currentScreen" | "openScreen"> & { n: number | undefined }) {
+  theme,
+}: Pick<PluginSidebarItemProps, "currentScreen" | "openScreen" | "theme"> & {
+  n: number | undefined;
+}) {
   const hosts = useHosts();
   const toast = useToast();
+  const fetchWindowBAgent = useRpc(windowBAgentRpc);
   const open = useCallback(() => openScreen({ screenId: SCREEN_ID }), [openScreen]);
   const { registered, tick } = useRegisteredHeaderButtons();
+  const [windowBNotice, setWindowBNotice] = useState("");
 
   // `useHosts()` は同じ配列を返し続ける(ホスト一覧が変わった時だけ差し替わる)ので、後から増えた
   // ワークスペースを取りに行くには tick を依存に入れる必要がある(30秒毎。1ホストにつき `workspaces.list` 1回)。
@@ -295,24 +313,51 @@ function SidebarWithHeaderButton({
     // ホストを次の10秒の巡回まで見ない)。`hosts`・`registered` は取得のたびに変わる(=取り直し)。
     // ここも接続差し替え直後は同期的に throw しうる(効果内の例外はこの行だけを消す)。
     try {
-      if (hosts.some((host) => host.status === "online")) void refreshWindowBWorkspace(hosts);
+      if (hosts.some((host) => host.status === "online")) {
+        void (async () => {
+          // 登録解決からIDを引いてからワークスペースを探す(IDが変わっても次回巡回で追随する)。
+          try {
+            await resolveWindowBAgentIdViaRpc(() => fetchWindowBAgent({}));
+          } catch {
+            /* 次の tick で取り直す */
+          }
+          if (!alive) return;
+          await refreshWindowBWorkspace(hosts);
+          // 指摘1(イ): 効果が再実行され alive が倒れていても、共有探索の結果は次の巡回へ持ち越す。
+          // ここでは alive を見ず、現在の表示1行をそのまま状態へ移す(古い結果で上書きしない)。
+          setWindowBNotice(windowBOpenNotice());
+        })();
+      }
     } catch {
       /* 次の tick で取り直す */
     }
     return () => {
       alive = false;
     };
-  }, [hosts, registered, tick, toast]);
+  }, [hosts, registered, tick, toast, fetchWindowBAgent]);
 
   const trailing = CountBadge({ n });
+  // 理由の1行は側欄の補助文と同じ薄い色。スタイルは毎回作らない形にする。
+  const noticeStyle = useMemo(
+    () => ({
+      color: theme.colors.foregroundMuted,
+      fontSize: 12,
+      paddingHorizontal: 12,
+      paddingVertical: 2,
+    }),
+    [theme.colors.foregroundMuted],
+  );
   return (
-    <SidebarRow
-      icon="Bug"
-      label={footerTitle("bugs")}
-      active={currentScreen?.screenId === SCREEN_ID}
-      onPress={open}
-      trailing={trailing ?? undefined}
-    />
+    <>
+      {windowBNotice ? <Text style={noticeStyle}>{windowBNotice}</Text> : null}
+      <SidebarRow
+        icon="Bug"
+        label={footerTitle("bugs")}
+        active={currentScreen?.screenId === SCREEN_ID}
+        onPress={open}
+        trailing={trailing ?? undefined}
+      />
+    </>
   );
 }
 
@@ -541,28 +586,161 @@ let windowBLookupAt = 0;
  * スレ一覧の取得は重いので、前回から `WINDOW_B_LOOKUP_MS` 経っていなければ何もしない。
  * 分からないままなら、30秒ごとに1回だけ取り直す。
  */
-/** 窓口Bのスレが開いているワークスペースを探す(見つからなければ null。次の巡回で取り直す)。 */
-async function findWindowBWorkspace(hosts: ReturnType<typeof useHosts>): Promise<string | null> {
-  for (const host of hosts) {
-    if (host.status !== "online") continue;
-    const c = getPaseoClient(host.serverId);
-    try {
-      const res = await c.agents.list({ scope: "active", includeBackground: true });
-      // 1件は `{ agent, project }` の入れ子(スレの本体は `agent`)。ID は接頭辞(8文字)でなく全体で比べる
-      // (同じ接頭辞の別スレがあれば、そちらのワークスペースを掴んでしまう)。
-      const isWindowB = (e: unknown): e is { agent?: { workspaceId?: string } } =>
-        String((e as { agent?: { id?: string } })?.agent?.id ?? "").toLowerCase() ===
-        WINDOW_B_AGENT_ID.toLowerCase();
-      const entry = res.entries.find(isWindowB);
-      const workspaceId = entry?.agent?.workspaceId;
-      if (workspaceId) {
-        return workspaceId;
+/**
+ * 窓口(旧窓口B)のスレID。直書きせずサーバーの登録解決(`windowBAgentRpc`)で引く。
+ * 面板の自動表示(`autoOpen`/`band`)とヘッダボタンの探索はこの値で決める。
+ * 取れるまで空文字列にし、探索はしない(理由は `windowBOpenNotice` に1行で残す)。
+ */
+let windowBAgentId = "";
+let windowBCandidateIds: string[] = [];
+// 指摘1a+3b: 登録側と探索側の理由を別々に持つ。表示は「登録側 || 探索側」。
+// 登録が読めたら登録側だけを消す。探索は候補が空のとき理由を上書きしない(登録なしで誤断定しない)。
+let windowBRegistrationNotice = "";
+let windowBSearchNotice = "";
+// 進行中の探索は1本を共有し、後から来た巡回も同じ結果を待つ(指摘1)。
+// 共有できるのは世代が同じ探索だけ。世代が違えば新しい探索を始める(子司令塔2の直し)。
+let windowBSearchInFlight: Promise<string | null> | null = null;
+let windowBSearchInFlightGeneration: number | null = null;
+// 候補が変わったら世代を進め、古い候補で始めた探索の結果を反映しない(指摘1)。
+let windowBSearchGeneration = 0;
+function windowBOpenNotice(): string {
+  return windowBDisplayedNotice(windowBRegistrationNotice, windowBSearchNotice);
+}
+
+/**
+ * サーバーから窓口候補だけを取る(指摘3a)。ID の決定と面板の登録は探索側
+ * (findWindowBWorkspace)が一本化する。ここでは候補と登録側の理由だけを持つ。
+ * - 1c: reason が ok でない時は、既にある候補を空で上書きしない(解決済みのIDを保つ)。
+ * - 1a: 候補が空のとき、登録側の理由を windowBOpenNotice に残す。探索側は
+ *   候補が空なら結果で上書きしない(登録なし+全ホスト接続中で「接続していない」
+ *   と誤って出すのを防ぐ)。
+ */
+async function resolveWindowBAgentIdViaRpc(
+  fetchAgent: () => Promise<{ candidateIds: string[]; reason: string; message: string }>,
+): Promise<string> {
+  try {
+    const r = await fetchAgent();
+    const next = (r.candidateIds ?? []).map((id) => String(id).toLowerCase()).filter(Boolean);
+    if (r.reason === "ok" && next.length > 0) {
+      // U1: 候補が変わったら間引きを消し、次の巡回ですぐに新しい窓口へ追随する。
+      const changed =
+        next.length !== windowBCandidateIds.length ||
+        next.some((id, i) => id !== windowBCandidateIds[i]);
+      if (changed) {
+        windowBLookupAt = 0;
+        windowBSearchGeneration += 1;
       }
-    } catch {
-      // このホストは引けなかった。次のホスト・次の巡回で取り直す。
+      windowBCandidateIds = next;
+      // 登録が読めたら登録側だけを消す(探索側の理由は消さない)。
+      windowBRegistrationNotice = "";
+    } else {
+      // 1c: 読めなかったときは既にある候補を空で上書きしない。
+      if (windowBCandidateIds.length === 0) {
+        windowBRegistrationNotice = r.message || "指示一覧を開けませんでした";
+      }
+    }
+  } catch {
+    if (windowBCandidateIds.length === 0) {
+      windowBRegistrationNotice = windowBRegistrationNotice || "指示一覧を開けませんでした";
     }
   }
-  return null;
+  return windowBAgentId;
+}
+
+/**
+ * 1台のホストの一覧をページ送りで取る(指摘6: 既定200件の上限と続きがある)。
+ * ページ10回の上限を超えたら「確かめられない」として entries: null を返す。
+ * getPaseoClient は接続差し替え直後に同期的に throw しうるため try の中へ入れる(指摘4)。
+ */
+async function listWindowBHost(
+  host: ReturnType<typeof useHosts>[number],
+): Promise<WindowBHostListing> {
+  if (host.status !== "online") return { entries: null };
+  try {
+    const c = getPaseoClient(host.serverId);
+    // 指摘5b: getPaseoClient には既定60秒のRPC時間切れがあるため二重に作らない
+    // (packages/client/src/daemon-client.ts:1059, 1927)。
+    const entries: { id: string; workspaceId?: string; archivedAt?: string | null }[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    for (;;) {
+      const res = await c.agents.list({
+        scope: "active",
+        includeBackground: true,
+        page: { limit: 200, ...(cursor ? { cursor } : {}) },
+      } as Parameters<typeof c.agents.list>[0]);
+      pages += 1;
+      for (const e of res.entries ?? []) {
+        const a =
+          (e as { agent?: { id?: string; workspaceId?: string; archivedAt?: string | null } })
+            ?.agent ?? {};
+        entries.push({
+          id: String(a.id ?? ""),
+          workspaceId: a.workspaceId,
+          archivedAt: a.archivedAt ?? null,
+        });
+      }
+      const nextCursor = (res as { pageInfo?: { nextCursor?: string | null; hasMore?: boolean } })
+        .pageInfo?.nextCursor;
+      if (!nextCursor) break;
+      if (pages >= 10) return { entries: null };
+      cursor = nextCursor;
+    }
+    return { entries };
+  } catch {
+    return { entries: null };
+  }
+}
+
+/** 窓口Bのスレが開いているワークスペースを探す(見つからなければ null。次の巡回で取り直す)。 */
+async function findWindowBWorkspace(hosts: ReturnType<typeof useHosts>): Promise<string | null> {
+  // 1a: 候補が空なら探索せず登録側の理由を残す(全ホスト接続中でも誤って上書きしない)。
+  if (windowBCandidateIds.length === 0) return null;
+  // 指摘1: 進行中の探索は1本を共有し、後から来た巡回も同じ結果を待つ。
+  // ただし共有するのは世代が同じ探索だけ。世代が違えば古い探索へ相乗りせず新しい探索を始める。
+  if (
+    windowBSearchInFlight &&
+    windowBShouldShareSearch(windowBSearchInFlightGeneration, windowBSearchGeneration)
+  ) {
+    return windowBSearchInFlight;
+  }
+  const generation = windowBSearchGeneration;
+  const task = (async (): Promise<string | null> => {
+    const listings: WindowBHostListing[] = [];
+    for (const host of hosts) {
+      listings.push(await listWindowBHost(host));
+    }
+    // 指摘1: 探索中に候補が変わっていたら、古い候補で始めた結果を反映しない。
+    if (generation !== windowBSearchGeneration) return null;
+    const result = searchWindowBWorkspaceInListings(windowBCandidateIds, listings);
+    if (result.pickedId) {
+      const changed = result.pickedId !== windowBAgentId;
+      windowBAgentId = result.pickedId;
+      if (changed) {
+        windowBLookupAt = 0;
+        // IDが変わったら古いワークスペースのヘッダボタンを片付ける。
+        for (const id of windowBHeaderButtons.keys()) removeWindowBHeaderButton(id);
+        if (windowBPanelCtx) registerWindowBPanel(windowBPanelCtx);
+      }
+    }
+    // 結果が変わったら古い探索側の理由を必ず置き換える(見つかったら空に戻る)。
+    windowBSearchNotice = windowBSearchNoticeAfter(
+      windowBCandidateIds,
+      windowBSearchNotice,
+      result.notice,
+    );
+    return result.workspaceId;
+  })();
+  windowBSearchInFlight = task;
+  windowBSearchInFlightGeneration = generation;
+  try {
+    return await task;
+  } finally {
+    if (windowBSearchInFlight === task) {
+      windowBSearchInFlight = null;
+      windowBSearchInFlightGeneration = null;
+    }
+  }
 }
 
 /** ワークスペースを探す(見つかったらボタンを出す)。前回から `WINDOW_B_LOOKUP_MS` 内は何もしない。 */
@@ -594,6 +772,30 @@ function removeHeaderButtons() {
   headerButtons.clear();
   for (const r of windowBHeaderButtons.values()) r.remove();
   windowBHeaderButtons.clear();
+}
+
+let windowBPanelCleanup: (() => void) | null = null;
+let windowBPanelCtx: PluginClientContext | null = null;
+
+function registerWindowBPanel(c: PluginClientContext): void {
+  // ID未解決(空)のときは autoOpen/band を付けない(ホストは空IDで throw する)。
+  // 解決した時・変わった時にここへ来て、片付け関数で外してからIDつきで登録し直す。
+  const agentId = windowBAgentId;
+  windowBPanelCleanup?.();
+  windowBPanelCleanup = c.addWorkspacePanel({
+    id: WINDOWB_PANEL_ID,
+    title: WINDOWB_PANEL_TITLE,
+    icon: "ListChecks",
+    context: "workspace",
+    locations: ["workspace", "right"],
+    ...(agentId
+      ? {
+          autoOpen: { whenAgentIds: [agentId], edgeSwipe: true },
+          band: { whenAgentIds: [agentId], Component: WindowBBand },
+        }
+      : {}),
+    Component: WindowBInstructionsPanel,
+  });
 }
 
 export default function contribute(ctx: PluginClientContext) {
@@ -638,19 +840,8 @@ export default function contribute(ctx: PluginClientContext) {
   // 右カラム(`right`)と主ペイン(`workspace`)の両方に置けるようにする: PC は右、iPhone は全画面。
   // ワークスペース単位のパネルとして登録する(中身は窓口Bが開いているかに関係なく同じ一覧なので、
   // コマンドセンター・ヘッダボタンというワークスペース単位の入口から素直に開ける)。
-  ctx.addWorkspacePanel({
-    id: WINDOWB_PANEL_ID,
-    title: WINDOWB_PANEL_TITLE,
-    icon: "ListChecks",
-    context: "workspace",
-    locations: ["workspace", "right"],
-    // 窓口Bのスレを開いたら右カラムに出す(2026-10-30 ユーザー「PCは常時」)。狭い画面では出さない。
-    // 狭い画面では右端から左へスワイプすると開く(2026-10-30 ユーザー「窓口Bの場面で右端からスワイプ」)。
-    autoOpen: { whenAgentIds: [WINDOW_B_AGENT_ID], edgeSwipe: true },
-    // 会話の上の細い帯「指示 N件・赤1」(2026-10-30 ユーザー「Cもいいね。やって」)。押すと一覧を開く。
-    band: { whenAgentIds: [WINDOW_B_AGENT_ID], Component: WindowBBand },
-    Component: WindowBInstructionsPanel,
-  });
+  windowBPanelCtx = ctx;
+  registerWindowBPanel(ctx);
   // 優先順位(2026-11-02 ユーザー「PCはチャット欄の右カラム、iPhoneは全画面」)。指示一覧と同じ右カラムに
   // タブとして入り、前へ出る(閉じると下の指示一覧がまた出る)。入口は確認箱ポップオーバーの「優先順位」タブ。
   ctx.addWorkspacePanel({
@@ -665,6 +856,9 @@ export default function contribute(ctx: PluginClientContext) {
   removeHeaderButtons();
   return () => {
     removeHeaderButtons();
+    windowBPanelCleanup?.();
+    windowBPanelCleanup = null;
+    windowBPanelCtx = null;
     client = null;
   };
 }

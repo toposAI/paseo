@@ -14,8 +14,12 @@ import {
 } from "./contract.js";
 import { openJobCount } from "./windowb-band.js";
 
-/** 窓口(旧窓口B。2026-11-05 の入れ替えで B.id が変わった)のスレID。ここを見て「窓口Bの画面か」を決め、窓口Bの画面でだけ指示一覧を自動で出す。 */
-export const WINDOW_B_AGENT_ID = "c153ffd0-7509-4e21-adb2-86ef22f10c82";
+/**
+ * 窓口(旧窓口B)のスレIDは直書きしない。サーバーが役の登録
+ * Python と同じ順(`windows/B.id` → `fable_window.id`)で読み、両候補を返して解決し、クライアントへ渡す
+ * (`shared/contract.ts` の `windowBAgentRpc` / `server/windowb-agent.ts`)。
+ * ここにIDの定数は置かない(登録が変わっても再組み立てなしで開ける先が変わる)。
+ */
 
 /** PC幅の下限(ホストの compact 境界と同じ720px)。 */
 export const WIDE_MIN_WIDTH = 720;
@@ -161,6 +165,73 @@ export const STALE_AFTER_MS = 15 * 60_000;
 export function staleNotice(data: WindowBInstructionsOutput, now: number): string | null {
   if (now - data.generatedAt < STALE_AFTER_MS) return null;
   return `古い表示(${clock(data.generatedAt)}時点)`;
+}
+
+/**
+ * 窓口の候補から、いま選ぶ1つを決める(純関数)。候補は Python と同じ順
+ * (`windows/B.id` → `fable_window.id`)でサーバーが返す。選ぶのは「一覧に居て
+ * アーカイブされていない最初の1つ」だけ。面板に渡すIDもこの1つだけにする
+ * (両方の窓口には出さない)。
+ */
+export function pickWindowBAgentId(
+  candidates: readonly string[],
+  listed: readonly { id: string; archivedAt?: string | null }[],
+): string {
+  const alive = new Set(listed.filter((e) => !e.archivedAt).map((e) => String(e.id).toLowerCase()));
+  for (const c of candidates) {
+    const id = String(c).toLowerCase();
+    if (id && alive.has(id)) return id;
+  }
+  return "";
+}
+
+/**
+ * 「スレが無い」理由の1行(純関数)。判定は {@link searchWindowBWorkspaceInListings} の中へ寄せた
+ * (使われない判定を二重に持たない。指摘4=4b)。
+ * - 全ホストで引けて全部に無い →「登録のスレが見つかりません」
+ * - 一覧を引けなかったホストがある / 1台も見ていない →「一覧を確かめられないホストがあります」(断定しない)
+ * - スレはあるがワークスペースが無い →「スレのワークスペースがありません」
+ */
+function windowBThreadNoticeLine(kind: "missing" | "unknown" | "no_workspace"): string {
+  if (kind === "missing") return "指示一覧を開けませんでした(登録のスレが見つかりません)";
+  if (kind === "no_workspace")
+    return "指示一覧を開けませんでした(スレのワークスペースがありません)";
+  return "指示一覧を開けませんでした(一覧を確かめられないホストがあります)";
+}
+
+/**
+ * 登録側の理由と探索側の理由を1行へ合成する純関数(状態遷移の試験対象)。
+ * 表示は「登録側 || 探索側」: 登録が読めないときは探索側で上書きせず登録側を残す。
+ * 登録が読めたら登録側だけが消え、探索側の理由はそのまま出る。
+ */
+export function windowBDisplayedNotice(registrationNotice: string, searchNotice: string): string {
+  return registrationNotice || searchNotice;
+}
+
+/**
+ * 状態遷移の純関数(試験 (ア)(ウ) などがこの入出力で確かめる):
+ * - 候補が空のときは探索側の理由を更新しない(登録なしで「無い」と誤断定しない)。
+ * - 候補があるときは探索側の理由をそのまま置き換える(見つかったら空に戻る)。
+ */
+export function windowBSearchNoticeAfter(
+  candidates: readonly string[],
+  previousSearchNotice: string,
+  resultNotice: string,
+): string {
+  if (candidates.length === 0) return previousSearchNotice;
+  return resultNotice;
+}
+
+/**
+ * 進行中の探索を「同じ世代のときだけ」共有する判定の純関数。
+ * 候補が変わって世代が進んだら、古い世代の探索へ相乗りせず新しい探索を始める。
+ * 古い探索が後から終わっても、世代の不一致で結果を反映しない側へ倒れる。
+ */
+export function windowBShouldShareSearch(
+  inFlightGeneration: number | null,
+  currentGeneration: number,
+): boolean {
+  return inFlightGeneration !== null && inFlightGeneration === currentGeneration;
 }
 
 /** 一覧の見せ方。active=完了を隠す(既定) / done=完了だけ(直近3日。Python が返す範囲)。 */
@@ -658,4 +729,39 @@ export function jobChildStateText(child: {
   if (state === WINDOW_B_JOB_STATE.stalled) return "止まっている";
   if (state === WINDOW_B_JOB_STATE.working) return "進行中";
   return child.stage ?? child.kind ?? "";
+}
+
+/** ホスト1台分の窓口候補の登録状況(巡回側が集める)。entries が null は「引けなかった」。 */
+export interface WindowBHostListing {
+  entries: readonly { id: string; workspaceId?: string; archivedAt?: string | null }[] | null;
+}
+
+/**
+ * 全ホストの巡回結果をまとめる純関数(ホストの取得は呼び手が行う)。
+ * - オンラインでないホストは呼び手が entries=null として渡す(「引けなかった」に数える)。
+ * - 候補から「居てアーカイブされていない最初の1つ」を選び、そのワークスペースを返す。
+ * - 見つからなければ3値判定で1行を返す(found のときだけ空)。
+ */
+export function searchWindowBWorkspaceInListings(
+  candidates: readonly string[],
+  listings: readonly WindowBHostListing[],
+): { workspaceId: string | null; notice: string; pickedId: string } {
+  const listedPerHost: (readonly string[] | null)[] = listings.map((l) =>
+    l.entries ? l.entries.map((e) => String(e.id)) : null,
+  );
+  const allEntries = listings.flatMap((l) => l.entries ?? []);
+  const picked = pickWindowBAgentId(candidates, allEntries);
+  if (picked) {
+    const entry = allEntries.find((e) => String(e.id).toLowerCase() === picked && !e.archivedAt);
+    if (entry?.workspaceId) return { workspaceId: entry.workspaceId, notice: "", pickedId: picked };
+    // スレは見つかったがワークスペースが無いときは専用の1行を出す(無言で開けないままにしない)。
+    return { workspaceId: null, notice: windowBThreadNoticeLine("no_workspace"), pickedId: picked };
+  }
+  // 生きている候補が1つも無いとき(picked 空): 候補があり全ホストで引けていれば「無い」。
+  // 候補自体が無い/引けなかったホストがある/1台も見ていないときは断定しない。
+  const kind: "missing" | "unknown" =
+    candidates.length > 0 && listedPerHost.length > 0 && listedPerHost.every((ids) => ids !== null)
+      ? "missing"
+      : "unknown";
+  return { workspaceId: null, notice: windowBThreadNoticeLine(kind), pickedId: picked };
 }

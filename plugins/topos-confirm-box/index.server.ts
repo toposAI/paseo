@@ -53,6 +53,7 @@ import {
   priorityStandingRpc,
   walltalkRetiredRpc,
   windowBInstructionsRpc,
+  windowBAgentRpc,
   spawnProviderShowRpc,
   spawnProviderBillingSetRpc,
   spawnProviderReviewSetRpc,
@@ -138,6 +139,7 @@ import {
   resolveBadgeCounter,
 } from "./server/presentable-count.js";
 import { cachedWindowBRunner, resolveWindowBRunner } from "./server/windowb-instructions.js";
+import { resolveWindowBAgentCandidates, windowBOpenErrorText } from "./server/windowb-agent.js";
 import { fileStamp, stampedCache } from "./server/stamped-cache.js";
 import { collectSources } from "./server/stamp-sources.js";
 import { compactInstructionJobs } from "./shared/windowb-compact.js";
@@ -783,7 +785,11 @@ export default function contribute(server: PluginServerContext) {
       try {
         // 生きている一覧が取れた回は控えを使う(毎回引くと全スレの組み直しが走る)。
         const listed = pagedAgents
-          ? await readArchivedPage(pagedAgents, rows.map((row) => row.agentId), fetchArchivedPage)
+          ? await readArchivedPage(
+              pagedAgents,
+              rows.map((row) => row.agentId),
+              fetchArchivedPage,
+            )
           : await fetchArchivedPage();
         forAccess = { entries: listed.map((agent) => ({ agent })) };
       } catch {
@@ -1104,6 +1110,19 @@ export default function contribute(server: PluginServerContext) {
   server.handle(windowBInstructionsRpc, async (input) =>
     compactInstructionJobs(await windowBRunner(input.limit)),
   );
+
+  server.handle(windowBAgentRpc, async (_input) => {
+    // スレの有無とアーカイブはここでは見ない(ctx.paseo の形はホストで変わりうる)。
+    // 候補を Python と同じ順で返し、選ぶのはクライアントが一覧で決める
+    // (pickWindowBAgentId: 一覧に居てアーカイブされていない最初の1つ)。
+    const r = resolveWindowBAgentCandidates();
+    return {
+      candidateIds: r.candidateIds,
+      reason: r.reason,
+      source: r.source,
+      message: windowBOpenErrorText(r) || r.message,
+    };
+  });
 
   // 2026-11-22 束ねJ-1: 開く前に「引退した壁打ちか」を返す。**Paseo へ状態を引かない**
   // (`fetch_agent_request` 自体がアーカイブを解くため)。記録はファイル直読み。

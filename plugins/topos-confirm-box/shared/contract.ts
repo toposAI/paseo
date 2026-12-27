@@ -1142,6 +1142,21 @@ export const windowBInstructionsRpc = defineRpc({
   }),
 });
 export type WindowBInstructionsOutput = z.infer<typeof windowBInstructionsRpc.output>;
+
+/** 窓口(旧窓口B)のスレIDの解決。ID は直書きせずサーバーが役の登録を読む(画面の入口だけ)。 */
+export const windowBAgentRpc = defineRpc({
+  name: "topos.windowb.agent",
+  input: z.object({}),
+  output: z.object({
+    // 候補ID(Python と同じ順: windows/B.id → fable_window.id)。選ぶのはクライアントが
+    // 「一覧に居てアーカイブされていない最初の1つ」だけ。読めなければ空配列。
+    candidateIds: z.array(z.string()),
+    reason: z.enum(["ok", "no_registration", "empty_or_broken"]),
+    source: z.string(),
+    message: z.string(),
+  }),
+});
+export type WindowBAgentOutput = z.infer<typeof windowBAgentRpc.output>;
 export type WindowBInstruction = WindowBInstructionsOutput["items"][number];
 
 // ---------------------------------------------------------------- 子スレの起動先(2026-11-24 ui-62740be966)
