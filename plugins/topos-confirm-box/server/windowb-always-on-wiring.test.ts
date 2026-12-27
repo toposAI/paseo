@@ -93,6 +93,28 @@ test("iPhone の入口(「指示」ボタン)は残っていて、窓口Bのワ�
   assert.match(body, /visible: false/);
   assert.match(body, /pinned: true/, "「…」に畳まず直接表示する(2026-10-30)");
   assert.match(body, /openWindowBFor\(c, workspaceId/);
+  // 開けなかったときは帯・優先順位パネルと同じ toast.error で理由を出す(握りつぶさない)。
+  assert.match(
+    body,
+    /windowBToast\) windowBToast\.error\("指示一覧を開けませんでした"\)/,
+    "ヘッダボタンは失敗を toast.error で出す",
+  );
+  assert.doesNotMatch(body, /=> undefined/, "失敗を握りつぶさない");
+  assert.match(
+    clientSource,
+    /windowBToast = toast/,
+    "側欄が取った toast をモジュールに預ける(useToast は React の外で呼べないため)",
+  );
+  assert.match(
+    clientSource,
+    /windowBToast === toast\) windowBToast = null/,
+    "アンマウント・再実行で預け入れを外す(出口レビュー指摘3)",
+  );
+  assert.match(
+    clientSource,
+    /toast unavailable/,
+    "toast が預けられていないときも console.warn で残す(無言にしない)",
+  );
 });
 
 test("一覧の面は、読んだ時刻が15分より前なら上部に目立つ色で「古い表示(時刻)」を出す", () => {

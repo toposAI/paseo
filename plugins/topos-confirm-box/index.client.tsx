@@ -66,6 +66,9 @@ const MAIL_UI_URL = "http://100.85.224.7:8731/";
 // `contribute` が受けたもの。下部バーの項目(contribute の中で登録する関数)とヘッダボタンの登録で共用。
 // 画面を開く・ボタンを足す操作は `contribute` 実行後だけ呼ばれるが、型を締めるため null チェックを置く。
 let client: PluginClientContext | null = null;
+// ヘッダボタンの押したときの失敗は React の外(addWindowBHeaderButton)から出すため、
+// 側欄のコンポーネントが取った toast をここに預ける。片付けで外す。
+let windowBToast: { error: (message: string) => void } | null = null;
 // ワークスペース id → 確認箱ヘッダボタンの登録(重複させない)。
 const headerButtons = new Map<string, { remove(): void }>();
 
@@ -279,6 +282,7 @@ function SidebarWithHeaderButton({
   // `useHosts()` は同じ配列を返し続ける(ホスト一覧が変わった時だけ差し替わる)ので、後から増えた
   // ワークスペースを取りに行くには tick を依存に入れる必要がある(30秒毎。1ホストにつき `workspaces.list` 1回)。
   useEffect(() => {
+    windowBToast = toast;
     let alive = true;
     for (const host of hosts) {
       if (host.status !== "online") continue;
@@ -333,6 +337,8 @@ function SidebarWithHeaderButton({
     }
     return () => {
       alive = false;
+      // アンマウント・再実行のたびに預け入れを外す(古い toast を持ち続けない)。
+      if (windowBToast === toast) windowBToast = null;
     };
   }, [hosts, registered, tick, toast, fetchWindowBAgent]);
 
@@ -569,8 +575,13 @@ function addWindowBHeaderButton(c: PluginClientContext, workspaceId: string) {
         behavior: {
           kind: "action",
           onPress: () => {
-            // 開けなかったとき、押したのに何も起きない状態を残さない(画面側が1行出す)。
-            openWindowBFor(c, workspaceId, () => undefined);
+            // 開けなかったとき、押したのに何も起きない状態を残さない。帯・優先順位パネルと
+            // 同じく toast.error で理由を出す(ヘッダボタンだけ握りつぶすと無反応に見える)。
+            openWindowBFor(c, workspaceId, () => {
+              if (windowBToast) windowBToast.error("指示一覧を開けませんでした");
+              else
+                console.warn("[topos] window B instructions were not opened (toast unavailable)");
+            });
           },
         },
       },
@@ -859,6 +870,7 @@ export default function contribute(ctx: PluginClientContext) {
     windowBPanelCleanup?.();
     windowBPanelCleanup = null;
     windowBPanelCtx = null;
+    windowBToast = null;
     client = null;
   };
 }

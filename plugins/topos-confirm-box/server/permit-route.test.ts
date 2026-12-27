@@ -157,12 +157,43 @@ test("実物の permit_box_router.py: Bash は隠し、user_only_reason() 該当
       "",
     ].join("\n"),
   );
+  // 役の登録も一時へ隔離する(2026-12-22 の decidable 導入後の前提を明示する)。
+  // 宛先(total_commander)はこの試験では「打てる役」にするため、統一の付け替えなしで
+  // backoffice/coordinator_id に宛先専用のIDを置く。役のIDは Python 側の試験
+  // (scripts/test_permit_box_router.py の env フィクスチャ・
+  // test_decidable_destination_keeps_permit_lines)と同じ形・同じファイルに置く。
+  // 隔離しないと本物の役登録(統一中・子司令塔宛て)を読んで decidable=False になり、
+  // 許可の行が出なくなる(2026-12-28 ui-062f04c341 で特定)。
+  // PASEO_HOME も一時へ向け、本物の記録の走査(1 glob 約0.025秒×数百回)を避ける。
+  const toposState = path.join(tmp, "topos_state");
+  const writeRole = (parts: string[], aid: string) => {
+    const file = path.join(toposState, ...parts);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, aid);
+  };
+  writeRole(["judgment_window", "child_coordinator.id"], "a0a0a0a0-1111-2222-3333-444444444444");
+  writeRole(["judgment_window", "windows", "B.id"], "dd433f11-5201-40f8-b873-c3fbd752fe65");
+  writeRole(["judgment_window", "fable_window.id"], "f0f0f0f0-1111-2222-3333-444444444444");
+  // 宛先(total_commander)は付け替えなしでこのIDに解決され、門の対象の役とは一致しない。
+  writeRole(["backoffice", "coordinator_id"], "b0b0b0b0-1111-2222-3333-444444444444");
+  const unifyCfg = path.join(tmp, "role_unification.json");
+  fs.writeFileSync(unifyCfg, JSON.stringify({ enabled: true, redirect: {} }));
+  // 受け箱の設定(NOTIFY_DIGEST_CONFIG)も一時へ。既定の設定ファイル(.claude/notify_digest.json)は
+  // 統一中の本物の設定を読み、escalate_dest_id_file が旧総司令塔ファイルから統一先へ
+  // 差し替わるため、宛先が子司令塔の本物のIDへ落ちてしまう(2026-12-28 で特定)。
+  // 空の設定にすると既定値のままとなり、フォールバック先は一時置き場の backoffice/coordinator_id。
+  const digestCfg = path.join(tmp, "notify_digest.json");
+  fs.writeFileSync(digestCfg, "{}");
   // 子どもに渡す環境は `env` 引数でだけ組み立てる(プロセスの環境を書き換えると
   // 並行して走る別の試験へ漏れ、この試験の受け箱の場所が入れ替わる)。
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     COORDINATOR_WAKEUP_STATE_DIR: tmp,
     TOPOS_NOTIFY_DIGEST_DIR: path.join(tmp, "digest"),
+    TOPOSAI_STATE_DIR: toposState,
+    PASEO_HOME: path.join(tmp, "paseo"),
+    ROLE_UNIFICATION_CONFIG: unifyCfg,
+    NOTIFY_DIGEST_CONFIG: digestCfg,
     TOPOS_CONFIRM_BOX_PERMIT_CLI_DIR: checkout,
     TOPOS_CONFIRM_BOX_PERMIT_PYTHON: python,
   };
@@ -183,7 +214,10 @@ test("実物の permit_box_router.py: Bash は隠し、user_only_reason() 該当
       .join("");
     assert.match(bodies, /perm-ok/);
     assert.match(bodies, /paseo-fixed permit allow agent-1 perm-ok/);
-    assert.doesNotMatch(bodies, /perm-rm|perm-env|perm-q/);
+    // 箱に残した要求は「止まり」の知らせとして別件で届く(2026-12-24)。許可の行は出ない。
+    // (旧期待は知らせ自体を禁じていたが、振り分けの仕様変更で知らせが増えたため前提を更新)
+    assert.doesNotMatch(bodies, /paseo-fixed permit allow agent-1 perm-(rm|env|q)/);
+    assert.doesNotMatch(bodies, /paseo-fixed permit deny agent-1 perm-(rm|env|q)/);
     // 2回目は同じ要求で二重投函しない
     const again = await run([AGENT]);
     assert.deepEqual([...again.hide], [permitKey("agent-1", "perm-ok")]);
