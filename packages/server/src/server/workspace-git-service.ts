@@ -869,7 +869,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return target.latestSnapshot;
     }
     // 前回結果があれば即返し、後ろで必ず1回読み直す(閉じている間に変わった場合に替わる)。
-    // 325件の一斉登録でも列に入らない。利用者が開いているフォルダはinteractiveで最初に通す。
+    // 応答は列を待たない。背景の読み直し自体は列に入るが通常優先で、開いているフォルダはinteractiveで先に通す。
     if (!request.force) {
       const previous = this.closedSnapshotCache.get(cwd);
       if (previous) {
@@ -1456,6 +1456,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target.backgroundRereadInFlight = true;
     const base: WorkspaceGitRefreshRequest = {
       ...request,
+      // 背景の読み直しは開いているフォルダの更新より後ろにする(300件一斉でも先に来ない)。
+      interactive: false,
       force: false,
       notify: true,
       queueIfBusy: true,
