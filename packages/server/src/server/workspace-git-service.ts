@@ -3426,6 +3426,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     };
   }
 
+  private isCancelledQueuedRefresh(target: WorkspaceGitTarget, error: unknown): boolean {
+    return (
+      target.closed &&
+      !this.disposed &&
+      error instanceof DOMException &&
+      error.name === "AbortError" &&
+      error.message.includes("cleared")
+    );
+  }
+
   private async runWorkspaceRefreshLoop(
     target: WorkspaceGitTarget,
     initialRequest: WorkspaceGitRefreshRequest,
@@ -3493,6 +3503,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         });
         failure = null;
       } catch (error) {
+        // 閉じる時に列から取り下げられた待ちは、閉じた側の都合で決着させる。
+        // 別の待ち手（getSnapshot）には、閉じる前の姿のスナップショットを返す。
+        // 終了時は従来どおり拒否で決着させる。
+        if (this.isCancelledQueuedRefresh(target, error)) {
+          return snapshot;
+        }
         failure = { error };
       }
 

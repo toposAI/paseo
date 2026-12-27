@@ -498,6 +498,111 @@ describe("WorkspaceGitServiceImpl", () => {
     service.dispose();
   });
 
+  test("initial refresh is filled in by the forge poll that starts behind it", async () => {
+    let onStatus: ((status: never) => void) | null = null;
+    const github: ForgeService = {
+      ...createGitHubServiceStub(),
+      retainCurrentPullRequestStatusPoll: (input) => {
+        onStatus = input.onStatus as unknown as (status: never) => void;
+        queueMicrotask(() =>
+          input.onStatus?.({
+            url: "https://github.com/acme/repo/pull/123",
+            title: "Update feature",
+            state: "open",
+            baseRefName: "main",
+            headRefName: "feature",
+            isMerged: false,
+            mergeable: "unknown",
+            checks: [],
+            checksStatus: "none",
+            reviewDecision: "none",
+          }),
+        );
+        return { unsubscribe: () => {} };
+      },
+    };
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const service = ((): WorkspaceGitServiceImpl => {
+      const deps = {
+        ...buildDefaultTestServiceDeps(),
+        getPullRequestStatus,
+        forgeOverrides: { github },
+      };
+      return new WorkspaceGitServiceImpl({
+        logger: createLogger() as unknown as pino.Logger,
+        paseoHome: "/tmp/paseo-test",
+        deps,
+      });
+    })();
+    const sub = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    await settle(() =>
+      expect(service.peekSnapshot(REPO_CWD)?.forge.pullRequest?.url).toBe(
+        "https://github.com/acme/repo/pull/123",
+      ),
+    );
+    expect(onStatus).not.toBeNull();
+    expect(getPullRequestStatus).not.toHaveBeenCalled();
+    sub.unsubscribe();
+    service.dispose();
+  });
+
+  test("closing then re-registering the same workspace keeps the new initial refresh", async () => {
+    const target = path.resolve("/tmp/re-register-target");
+    const cwds = [REPO_CWD, target];
+    const gates = new Map(cwds.map((c) => [c, createDeferred<CheckoutStatusGit>()]));
+    const started: string[] = [];
+    const getCheckoutStatus = vi.fn((cwd: string) => {
+      started.push(cwd);
+      const g = gates.get(cwd);
+      return g ? g.promise : Promise.resolve(createCheckoutStatus(cwd));
+    });
+    const service = createService({ getCheckoutStatus });
+    const blockerCwds = Array.from({ length: WORKSPACE_GIT_REFRESH_CONCURRENCY }, (_, i) =>
+      path.resolve(`/tmp/re-register-blocker-${i}`),
+    );
+    blockerCwds.forEach((c) => gates.set(c, createDeferred<CheckoutStatusGit>()));
+    const blockers = blockerCwds.map((cwd) => service.registerWorkspace({ cwd }, vi.fn()));
+    await settle(() =>
+      expect(service.getMetrics().workspaceRefreshAdmissionActiveCount).toBe(
+        WORKSPACE_GIT_REFRESH_CONCURRENCY,
+      ),
+    );
+    const first = service.registerWorkspace({ cwd: target }, vi.fn());
+    first.unsubscribe();
+    const second = service.registerWorkspace({ cwd: target }, vi.fn());
+    for (const g of gates.values()) g.resolve(createCheckoutStatus(REPO_CWD));
+    await settle(() => expect(service.peekSnapshot(target)).not.toBeNull());
+    expect(started.filter((c) => c === target)).toHaveLength(1);
+    second.unsubscribe();
+    blockers.forEach((b) => b.unsubscribe());
+    service.dispose();
+  });
+
+  test("a queued refresh dropped on close settles its getSnapshot waiter", async () => {
+    const cwds = Array.from({ length: WORKSPACE_GIT_REFRESH_CONCURRENCY + 1 }, (_, i) =>
+      path.resolve(`/tmp/shared-waiter-${i}`),
+    );
+    const gates = new Map(cwds.map((c) => [c, createDeferred<CheckoutStatusGit>()]));
+    const getCheckoutStatus = vi.fn((cwd: string) => {
+      const g = gates.get(cwd);
+      return g ? g.promise : Promise.resolve(createCheckoutStatus(cwd));
+    });
+    const service = createService({ getCheckoutStatus });
+    const subs = cwds.map((cwd) => service.registerWorkspace({ cwd }, vi.fn()));
+    await settle(() =>
+      expect(service.getMetrics().workspaceRefreshAdmissionActiveCount).toBe(
+        WORKSPACE_GIT_REFRESH_CONCURRENCY,
+      ),
+    );
+    const last = cwds[cwds.length - 1]!;
+    const waiter = service.getSnapshot(last, { force: true, reason: "shared-waiter-test" });
+    subs[subs.length - 1]!.unsubscribe();
+    await expect(waiter).resolves.toMatchObject({ cwd: last });
+    for (const g of gates.values()) g.resolve(createCheckoutStatus(REPO_CWD));
+    subs.forEach((s) => s.unsubscribe());
+    service.dispose();
+  });
+
   test("getSnapshot populates github pull request state in the runtime snapshot", async () => {
     const getPullRequestStatus = vi.fn(async () =>
       createPullRequestStatusResult({
