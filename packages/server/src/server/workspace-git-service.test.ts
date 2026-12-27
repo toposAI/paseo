@@ -529,6 +529,84 @@ describe("WorkspaceGitServiceImpl", () => {
     service.dispose();
   }, 15000);
 
+  test("interactive read after reopening promotes the pending reread ahead of other background work", async () => {
+    const reopenedCwd = path.resolve("/tmp/reopened-promote");
+    const otherCwd = path.resolve("/tmp/reopened-promote-other");
+    const started: string[] = [];
+    const gates = new Map<string, ReturnType<typeof createDeferred<CheckoutStatusGit>>>();
+    let mode: "setup" | "fill" | "reopen" = "setup";
+    const getCheckoutStatus = vi.fn((cwd: string) => {
+      if (mode === "setup" && cwd === reopenedCwd) {
+        return Promise.resolve(createCheckoutStatus(cwd, { currentBranch: "main" }));
+      }
+      if (mode === "fill") {
+        // 列を埋める側と、後ろに並ぶ他フォルダはすべて gate で止める。
+        started.push(cwd);
+        return gates.get(cwd)!.promise;
+      }
+      if (mode === "reopen" && cwd === reopenedCwd) {
+        started.push(cwd);
+        return gates.get(cwd)!.promise;
+      }
+      return Promise.resolve(createCheckoutStatus(cwd));
+    });
+    const service = createService({ getCheckoutStatus });
+    const first = service.registerWorkspace({ cwd: reopenedCwd }, vi.fn());
+    await settle(() =>
+      expect(service.peekSnapshot(reopenedCwd)?.git.currentBranch).toBe("main"),
+    );
+    first.unsubscribe();
+
+    mode = "fill";
+    const blockerCwds = Array.from({ length: WORKSPACE_GIT_REFRESH_CONCURRENCY }, (_, i) =>
+      path.resolve(`/tmp/reopened-promote-blocker-${i}`),
+    );
+    const fillerCwds = [...blockerCwds, otherCwd, reopenedCwd];
+    fillerCwds.forEach((cwd) => gates.set(cwd, createDeferred<CheckoutStatusGit>()));
+    const blockers = blockerCwds.map((cwd) => service.registerWorkspace({ cwd }, vi.fn()));
+    const other = service.registerWorkspace({ cwd: otherCwd }, vi.fn());
+    await settle(() =>
+      expect(service.getMetrics().workspaceRefreshAdmissionActiveCount).toBe(
+        WORKSPACE_GIT_REFRESH_CONCURRENCY,
+      ),
+    );
+    started.length = 0;
+
+    // 開き直す。背景の読み直しは列が埋まっている間は通常列に並ぶ(まだ始まらない)。
+    mode = "reopen";
+    const second = service.registerWorkspace({ cwd: reopenedCwd }, vi.fn());
+    await settle(() =>
+      expect(service.peekSnapshot(reopenedCwd)?.git.currentBranch).toBe("main"),
+    );
+    expect(started).not.toContain(reopenedCwd);
+
+    // 表示(interactive)は前回結果を即返しつつ、待っている読み直しを緊急列へ上げる。
+    const display = await service.getSnapshot(reopenedCwd, {
+      priority: "interactive",
+      includeForge: false,
+    });
+    expect(display.git.currentBranch).toBe("main");
+
+    // 空きが出たら、他フォルダの背景読み直しより先にこのフォルダの読み直しが始まる。
+    gates.get(blockerCwds[0]!)!.resolve(createCheckoutStatus(blockerCwds[0]!));
+    await settle(() => expect(started).toContain(reopenedCwd));
+    expect(started.indexOf(reopenedCwd)).toBeLessThan(
+      started.indexOf(otherCwd) === -1 ? Number.POSITIVE_INFINITY : started.indexOf(otherCwd),
+    );
+
+    gates.get(reopenedCwd)!.resolve(createCheckoutStatus(reopenedCwd, { currentBranch: "feature" }));
+    await settle(() =>
+      expect(service.peekSnapshot(reopenedCwd)?.git.currentBranch).toBe("feature"),
+    );
+    for (const gate of gates.values()) {
+      gate.resolve(createCheckoutStatus(REPO_CWD));
+    }
+    second.unsubscribe();
+    other.unsubscribe();
+    blockers.forEach((sub) => sub.unsubscribe());
+    service.dispose();
+  }, 15000);
+
   test("closed-only background reread does not block an interactive read of another folder", async () => {
     const backgroundCwd = path.resolve("/tmp/background-closed");
     const interactiveCwd = path.resolve("/tmp/interactive-open");

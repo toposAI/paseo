@@ -878,7 +878,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (!request.force && request.interactive) {
       const previous = target.latestSnapshot ?? this.closedSnapshotCache.get(cwd);
       if (previous) {
-        this.scheduleBackgroundReread(target, request);
+        // 表示で返した直後に、本物と置き換える読み直しを緊急列へ上げる。
+        // 待っていなければ予約し直す。これがないと、開いているフォルダの更新が
+        // 背景の通常列の後ろで古いままになる(2026-12-28 出口レビュー指摘2)。
+        if (target.refreshState.status === "in-flight") {
+          target.interactiveWaiting = true;
+          this.workspaceRefreshLimit.promote(target);
+        } else {
+          this.scheduleBackgroundReread(target, request);
+        }
         return previous;
       }
     }
