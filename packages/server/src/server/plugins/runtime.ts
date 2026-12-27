@@ -603,12 +603,27 @@ export class PluginRuntime {
     if (!child) throw new Error(`Plugin ${pluginId} has no server entry`);
     const requestId = message.requestId;
     return new Promise((resolve, reject) => {
+      const startedAtMs = Date.now();
       const timeout = setTimeout(() => {
         loaded.pending.delete(requestId);
         if (message.type === "hook") {
           void send(child, { type: "hook.cancel", requestId }).catch(() => {});
         }
-        reject(new Error(`Plugin RPC timed out: ${pluginId}.${message.type}`));
+        // 何が何秒で切れたかを残す(待ちか実行かを分ける材料。引数は出さない)。
+        const label =
+          message.type === "invoke"
+            ? `${pluginId}.${message.method}`
+            : `${pluginId}.${message.type}`;
+        this.logger?.warn(
+          {
+            pluginId,
+            method: message.type === "invoke" ? message.method : message.type,
+            pendingCount: loaded.pending.size,
+            waitedMs: Date.now() - startedAtMs,
+          },
+          "plugin_rpc_timeout",
+        );
+        reject(new Error(`Plugin RPC timed out: ${label}`));
       }, REQUEST_TIMEOUT_MS);
       loaded.pending.set(requestId, { resolve, reject, timeout });
       void send(child, message).catch((error) => {

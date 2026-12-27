@@ -2449,9 +2449,15 @@ export class VoiceAssistantWebSocketServer {
     this.recordRequestLatency(message.message.type, durationMs);
 
     if (durationMs >= SLOW_REQUEST_THRESHOLD_MS) {
+      // 名前だけを足す(pluginId/method)。引数・本文は出さない。
+      const pluginFields =
+        message.message.type === "plugin.rpc.invoke.request"
+          ? { pluginId: message.message.pluginId, method: message.message.method }
+          : {};
       activeConnection.connectionLogger.warn(
         {
           requestType: message.message.type,
+          ...pluginFields,
           durationMs: Math.round(durationMs),
           inflightRequests: activeConnection.session.getRuntimeMetrics().inflightRequests,
         },

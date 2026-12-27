@@ -175,6 +175,8 @@ const WORKSPACE_GIT_AUXILIARY_READ_TTL_MS = 15_000;
 const WORKSPACE_GIT_INTERNAL_MIN_GAP_MS = 2_000;
 // Small values (booleans, short strings, small arrays); generous cap.
 const WORKSPACE_GIT_AUXILIARY_CACHE_MAX = 256;
+// 前回結果の置き場の上限。登録の波(数百フォルダ)より少し大きく取る(2026-12-28 ui-6088ca99b7)。
+export const WORKSPACE_GIT_CLOSED_SNAPSHOT_CACHE_MAX = 512;
 
 function mergeSets<T>(
   left: ReadonlySet<T>,
@@ -518,6 +520,8 @@ interface WorkspaceGitTarget {
   latestForgeLoadedAtMs: number | null;
   latestSnapshot: WorkspaceGitRuntimeSnapshot | null;
   latestSnapshotLoadedAtMs: number | null;
+  // 前回結果を即返した後に背景で読み直し中か。同フォルダの重なりを1回にまとめる。
+  backgroundRereadInFlight?: boolean;
   latestFacts: CheckoutSnapshotFacts | null;
   refreshStageMs: RefreshStageMs;
   factsPromise: Promise<CheckoutSnapshotFacts> | null;
@@ -708,6 +712,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private disposePromise: Promise<void> | null = null;
   private readonly snapshotUpdatedListeners = new Set<WorkspaceGitSnapshotUpdatedListener>();
   private readonly workspaceTargets = new Map<string, WorkspaceGitTarget>();
+  // 閉じた作業フォルダの前回結果(上限つきLRU)。再登録の波で列に入らず即返し、後ろで必ず読み直す。
+  private readonly closedSnapshotCache = new LRUCache<
+    string,
+    WorkspaceGitRuntimeSnapshot
+  >({ max: WORKSPACE_GIT_CLOSED_SNAPSHOT_CACHE_MAX });
   private readonly repoTargets = new Map<string, RepoGitTarget>();
   private readonly workingTreeWatchTargets = new Map<string, WorkingTreeWatchTarget>();
   private readonly workingTreeWatchSetups = new Map<string, Promise<WorkingTreeWatchTarget>>();
@@ -859,6 +868,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (!request.force && target.latestSnapshot) {
       return target.latestSnapshot;
     }
+    // 前回結果があれば即返し、後ろで必ず1回読み直す(閉じている間に変わった場合に替わる)。
+    // 325件の一斉登録でも列に入らない。利用者が開いているフォルダはinteractiveで最初に通す。
+    if (!request.force) {
+      const previous = this.closedSnapshotCache.get(cwd);
+      if (previous) {
+        this.scheduleBackgroundReread(target, request);
+        return previous;
+      }
+    }
 
     return this.requestWorkspaceSnapshot(target, request);
   }
@@ -906,7 +924,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   peekSnapshot(cwd: string): WorkspaceGitRuntimeSnapshot | null {
     cwd = resolve(cwd);
-    return this.workspaceTargets.get(cwd)?.latestSnapshot ?? null;
+    return (
+      this.workspaceTargets.get(cwd)?.latestSnapshot ?? this.closedSnapshotCache.get(cwd) ?? null
+    );
   }
 
   async getCheckoutDiff(
@@ -1427,9 +1447,47 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return target;
   }
 
+  /** 前回結果を即返した後の背景読み直しを同フォルダ1回にまとめる。 */
+  private scheduleBackgroundReread(
+    target: WorkspaceGitTarget,
+    request: WorkspaceGitRefreshRequest,
+  ): void {
+    if (target.backgroundRereadInFlight || target.closed) return;
+    target.backgroundRereadInFlight = true;
+    const base: WorkspaceGitRefreshRequest = {
+      ...request,
+      force: false,
+      notify: true,
+      queueIfBusy: true,
+    };
+    void (async () => {
+      try {
+        await this.refreshWorkspaceTarget(target, base);
+      } finally {
+        target.backgroundRereadInFlight = false;
+      }
+    })();
+  }
+
   private scheduleInitialWorkspaceRefresh(target: WorkspaceGitTarget): void {
     queueMicrotask(() => {
       if (!this.isActiveObservedWorkspaceTarget(target) || target.latestSnapshot) {
+        return;
+      }
+      // 前回結果があれば即返し(列に入れない)つつ背景で読み直す。無ければ従来どおり初回を読む。
+      const previous = this.closedSnapshotCache.get(target.cwd);
+      if (previous) {
+        this.rememberSnapshot(target, previous, { notify: false });
+        this.scheduleBackgroundReread(target, {
+          force: false,
+          refreshStructure: true,
+          refreshWorktree: true,
+          includeForge: false,
+          reason: "initial",
+          notify: true,
+          queueIfBusy: true,
+          movedRemoteRefs: new Set(),
+        });
         return;
       }
       void this.refreshWorkspaceTarget(target, {
@@ -3501,6 +3559,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           forceEmit:
             request.force || (request.emitUnchanged === true && request.movedRemoteRefs.size > 0),
         });
+        this.closedSnapshotCache.set(target.cwd, snapshot);
         failure = null;
       } catch (error) {
         // 閉じる時に列から取り下げられた待ちは、閉じた側の都合で決着させる。
@@ -4053,6 +4112,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       }
     }
 
+    // 閉じる前に前回結果を置き場へ残す(上限つきLRU)。旧targetが消えても再登録で即返せる。
+    if (target.latestSnapshot) {
+      this.closedSnapshotCache.set(target.cwd, target.latestSnapshot);
+    }
     this.closeWorkspaceTarget(target);
     this.workspaceTargets.delete(target.cwd);
   }

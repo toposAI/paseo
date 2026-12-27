@@ -460,6 +460,29 @@ describe("WorkspaceGitServiceImpl", () => {
     service.dispose();
   });
 
+  test("closed then reopened folder returns previous snapshot at once and rereads behind it", async () => {
+    let branch = "main";
+    const getCheckoutStatus = vi.fn(async (cwd: string) =>
+      createCheckoutStatus(cwd, { currentBranch: branch }),
+    );
+    const service = createService({ getCheckoutStatus });
+    const first = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    await settle(() => expect(service.peekSnapshot(REPO_CWD)?.git.currentBranch).toBe("main"));
+    first.unsubscribe();
+    const callsWhenClosed = getCheckoutStatus.mock.calls.length;
+    branch = "feature";
+    const listener = vi.fn();
+    const second = service.registerWorkspace({ cwd: REPO_CWD }, listener);
+    // 前回結果は列に入らず即返る(背景の読み直しが終わる前に見える)。
+    expect(service.peekSnapshot(REPO_CWD)?.git.currentBranch).toBe("main");
+    const immediate = await service.getSnapshot(REPO_CWD);
+    expect(immediate.git.currentBranch).toBe("main");
+    await settle(() => expect(service.peekSnapshot(REPO_CWD)?.git.currentBranch).toBe("feature"));
+    expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(callsWhenClosed);
+    second.unsubscribe();
+    service.dispose();
+  });
+
   test("initial refresh skips the forge read; the poll behind it fills it in", async () => {
     const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
     const service = createService({ getPullRequestStatus });
