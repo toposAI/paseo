@@ -347,6 +347,8 @@ export interface SidebarNotesResult {
   truncated: boolean;
   place: SidebarPlace;
   zones: ZoneCounts;
+  /** 読めなかった理由(控えの前回結果に添える。正常時は無い)。 */
+  error?: string;
 }
 
 export interface ReadSidebarNotesOptions {

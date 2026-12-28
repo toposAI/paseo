@@ -524,8 +524,9 @@ export default function contribute(server: PluginServerContext) {
       for (const [id, m] of cardReplyMarksForAll(targets, now, boxRowsForMarks)) {
         if (m.waiting || m.unread) cardMarks[id] = m;
       }
-    } catch {
-      // 印なしで続ける
+    } catch (e) {
+      // 印なしで続ける(従来は項目ごとに落としていたが、1回走査では全体で失敗するので記録だけ残す)
+      console.warn(`[topos-confirm-box] 返事の印の計算に失敗: ${(e as Error).message}`);
     }
     return {
       items: all,
@@ -603,8 +604,12 @@ export default function contribute(server: PluginServerContext) {
    */
   let sidebarInflight: Promise<SidebarNotesResult> | null = null;
   let sidebarLast: { at: number; value: SidebarNotesResult } | null = null;
+  /** 直近の裏読み直しの失敗理由(前回結果を返しつつ、画面に理由を添えるために控える)。 */
+  let sidebarLastError: string | null = null;
   let sidebarGeneration = 0;
   const SIDEBAR_TTL_MS = 10_000;
+  /** 前回結果の古さの上限。これを超えたら前回を返さず、エラーで知らせる(古い一覧の出し続け防止)。 */
+  const SIDEBAR_STALE_MS = 120_000;
   async function readSidebarCached(
     ctx: { paseo?: PaseoApi },
   ): Promise<SidebarNotesResult> {
@@ -618,40 +623,59 @@ export default function contribute(server: PluginServerContext) {
         concept: resolveConceptPlan(vaultDir),
       });
     };
-    if (sidebarLast && sidebarGeneration === gen) {
-      if (Date.now() - sidebarLast.at < SIDEBAR_TTL_MS) return sidebarLast.value;
-      sidebarInflight ??= run().then(
+    const start = (): Promise<SidebarNotesResult> => {
+      const p = run().then(
         (v) => {
-          sidebarInflight = null;
+          // 無効化後に新しい走査が始まっていたら、そちらの控えを消さない(自分のPromiseのときだけ解除)
+          if (sidebarInflight === p) sidebarInflight = null;
           // 読み直しの最中に操作(move/save)が入ったら、操作前の結果は捨てる(古い一覧の復活防止)
-          if (gen === sidebarGeneration) sidebarLast = { at: Date.now(), value: v };
+          if (gen === sidebarGeneration) {
+            sidebarLast = { at: Date.now(), value: v };
+            sidebarLastError = null;
+          }
           return v;
         },
         (e) => {
-          sidebarInflight = null; // 失敗でもフラグは必ず解除する(以後ずっと更新されない事態を防ぐ)
+          if (sidebarInflight === p) sidebarInflight = null; // 失敗でもフラグは必ず解除する(以後ずっと更新されない事態を防ぐ)
+          sidebarLastError = `ノートを読めません: ${(e as Error).message}`.slice(0, 200);
           throw e;
         },
       );
-      sidebarInflight.catch(() => undefined); // 裏の失敗は未処理例外にせず、次回コールで再試行させる
-      return sidebarLast.value;
+      return p;
+    };
+    if (sidebarLast && sidebarGeneration === gen) {
+      const age = Date.now() - sidebarLast.at;
+      if (age < SIDEBAR_TTL_MS) return sidebarLast.value;
+      if (sidebarInflight === null) {
+        // 古さの上限を超えた前回結果を返し続けない: 裏の再試行を1回だけ待つ
+        if (age > SIDEBAR_STALE_MS) {
+          sidebarInflight = start();
+          sidebarInflight.catch(() => undefined);
+          try {
+            return await sidebarInflight;
+          } catch {
+            // 失敗時は下の上限チェックでエラーを返す
+          }
+        } else {
+          sidebarInflight = start();
+          sidebarInflight.catch(() => undefined); // 裏の失敗は未処理例外にせず、次回コールで再試行させる
+        }
+      }
+      if (Date.now() - sidebarLast.at > SIDEBAR_STALE_MS) {
+        throw new Error(sidebarLastError ?? "ノートの読み直しが返りません");
+      }
+      return sidebarLastError
+        ? { ...sidebarLast.value, error: sidebarLastError }
+        : sidebarLast.value;
     }
-    sidebarInflight ??= run().then(
-      (v) => {
-        sidebarInflight = null;
-        if (gen === sidebarGeneration) sidebarLast = { at: Date.now(), value: v };
-        return v;
-      },
-      (e) => {
-        sidebarInflight = null;
-        throw e;
-      },
-    );
+    sidebarInflight ??= start();
     return sidebarInflight;
   }
   function invalidateSidebar(): void {
     sidebarGeneration += 1;
     sidebarLast = null;
     sidebarInflight = null;
+    sidebarLastError = null;
   }
 
   const invalidateCollect = (): void => {
@@ -1771,7 +1795,8 @@ export default function contribute(server: PluginServerContext) {
     const generatedAt = Date.now();
     try {
       const r = await readSidebarCached(ctx);
-      return { ...r, generatedAt };
+      // 時刻は「応答時」ではなく「作った時」。前回結果を返しているとき古く見えるようにする。
+      return { ...r, generatedAt: sidebarLast?.at ?? generatedAt };
     } catch (error) {
       // 走査先の設定誤り(バックアップ指定など)は握りつぶさず、空の一覧と理由を返す。
       return {

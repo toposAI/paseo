@@ -231,8 +231,9 @@ export function readDirectlyAckedIds(dir: string): Set<string> {
     if (vanished || rewritten) cache = null;
   }
   const next = cache ?? { dir, files: new Map<string, AckTail>(), ids: new Set<string>() };
-  try {
-    for (const name of names) {
+  for (const name of names) {
+    // 1ファイルの失敗で全部を消さない: そのファイルは前回の位置を保ったまま次回に持ち越す。
+    try {
       const full = path.join(dir, name);
       const prev = next.files.get(name);
       const from = prev ? prev.offset : 0;
@@ -261,13 +262,12 @@ export function readDirectlyAckedIds(dir: string): Set<string> {
       } else {
         next.files.set(name, { offset: from, size: st.size, mtimeMs: st.mtimeMs });
       }
+    } catch {
+      // そのファイルだけ飛ばす(prev の位置は据え置くので、次回に読み直せる)
     }
-    ackCache.value = next;
-    return new Set(next.ids);
-  } catch {
-    ackCache.value = null;
-    return new Set();
   }
+  ackCache.value = next;
+  return new Set(next.ids);
 }
 
 interface RegistryCacheEntry {
@@ -291,6 +291,7 @@ function stampOf(full: string): string {
 /** 登録簿一式(child_threads.json・ピン・並び)を指紋が変わるまで1回だけ読む。 */
 function readRegistryBundle(dir: string): RegistryCacheEntry | null {
   const key = [
+    dir,
     `${CHILD_THREADS_FILE}:${stampOf(path.join(dir, CHILD_THREADS_FILE))}`,
     `${CHILD_THREAD_PINS_FILE}:${stampOf(path.join(dir, CHILD_THREAD_PINS_FILE))}`,
     `${CHILD_THREAD_ORDER_FILE}:${stampOf(path.join(dir, CHILD_THREAD_ORDER_FILE))}`,
