@@ -12,7 +12,7 @@
  * - TOPOS_CONFIRM_BOX_PERMIT_CLI_DIR … ToposAI-Mini-Project のチェックアウトの根
  * - TOPOS_CONFIRM_BOX_PERMIT_PYTHON  … 使う python(既定: macOS の CommandLineTools の python3)
  */
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -78,24 +78,30 @@ export function permitRouterChildEnv(env: NodeJS.ProcessEnv = process.env): Node
   return { ...env, PYTHONDONTWRITEBYTECODE: "1" };
 }
 
-/** 振り分けの台本が名乗る版(`--version` の1行)。読めなければ null。 */
+/** 振り分けの台本が名乗る版(`--version` の1行)。読めなければ null。非同期(イベントループを止めない)。 */
 export function permitRouterScriptVersion(
   python: string,
   script: string,
   env: NodeJS.ProcessEnv = process.env,
-): number | null {
-  try {
-    const out = execFileSync(python, [script, "--version"], {
-      env: permitRouterChildEnv(env),
-      timeout: CLI_TIMEOUT_MS,
-      encoding: "utf8",
-    });
-    const v = Number.parseInt(out.trim(), 10);
-    return Number.isFinite(v) ? v : null;
-  } catch {
-    return null;
-  }
+): Promise<number | null> {
+  return new Promise((resolve) => {
+    execFile(
+      python,
+      [script, "--version"],
+      { env: permitRouterChildEnv(env), timeout: CLI_TIMEOUT_MS, encoding: "utf8" },
+      (error, stdout) => {
+        if (error) {
+          resolve(null);
+          return;
+        }
+        const v = Number.parseInt(stdout.trim(), 10);
+        resolve(Number.isFinite(v) ? v : null);
+      },
+    );
+  });
 }
+
+/** 同期版は持たない(初回確認だけでイベントループを数十〜数百ms止めると一覧全体の応答が詰まる)。 */
 
 export function resolvePermitRouter(
   env: NodeJS.ProcessEnv = process.env,
@@ -106,19 +112,15 @@ export function resolvePermitRouter(
   const python = env.TOPOS_CONFIRM_BOX_PERMIT_PYTHON?.trim() || DEFAULT_PYTHON;
   // 版の食い違いは溜め込まずに1回だけ見る(合わなければ `hide` を空で返し全件箱に出す)
   let check = 0; // 0=未確認 / 1=合う / -1=合わない
-  return (agents) =>
-    new Promise<PermitHideResult>((resolve) => {
-      if (check < 0) {
-        resolve(NOTHING);
-        return;
-      }
-      if (check === 0) {
-        check = permitRouterScriptVersion(python, script, env) === PROTOCOL_VERSION ? 1 : -1;
-        if (check < 0) {
-          resolve(NOTHING);
-          return;
-        }
-      }
+  let checking: Promise<void> | null = null;
+  const ensureChecked = (): Promise<boolean> => {
+    if (check !== 0) return Promise.resolve(check > 0);
+    checking ??= permitRouterScriptVersion(python, script, env).then((v) => {
+      check = v === PROTOCOL_VERSION ? 1 : -1;
+    });
+    return checking.then(() => check > 0);
+  };
+  const runRouter = (agents: PermitAgentInput[], resolve: (v: PermitHideResult) => void): void => {
       let payload: string;
       try {
         payload = JSON.stringify({ agents });
@@ -172,6 +174,20 @@ export function resolvePermitRouter(
       } catch {
         resolve(NOTHING);
       }
+  };
+  return (agents) =>
+    new Promise<PermitHideResult>((resolve) => {
+      if (check < 0) {
+        resolve(NOTHING);
+        return;
+      }
+      void ensureChecked().then((okVersion) => {
+        if (!okVersion) {
+          resolve(NOTHING);
+          return;
+        }
+        runRouter(agents, resolve);
+      });
     });
 }
 

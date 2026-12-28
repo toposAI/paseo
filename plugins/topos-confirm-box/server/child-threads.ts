@@ -160,6 +160,7 @@ export function writeChildThreadPin(dir: string, agentId: string, pinned: boolea
     }
     throw error;
   }
+  registryCache.value = null;
   return next;
 }
 
@@ -168,44 +169,173 @@ export function writeChildThreadPin(dir: string, agentId: string, pinned: boolea
  * `ackall` は入れない(Python 側 `child_thread_registry._directly_acked_ids` と同じ判定)。
  * ファイルが読めなければ空集合(一覧は止まらない)。
  */
-export function readDirectlyAckedIds(dir: string): Set<string> {
-  const ids = new Set<string>();
-  let names: string[];
-  try {
-    names = fs.readdirSync(dir).filter((n) => /^events-\d{6}\.jsonl$/.test(n));
-  } catch {
-    return ids;
-  }
-  for (const name of names) {
-    let text = "";
-    try {
-      text = fs.readFileSync(path.join(dir, name), "utf8");
-    } catch {
-      continue;
-    }
-    for (const e of parseJsonl(text)) {
-      if (e.t === "ack" && typeof e.id === "string" && e.id) ids.add(e.id);
-    }
-  }
-  return ids;
+interface AckTail {
+  offset: number;
+  size: number;
+  mtimeMs: number;
 }
 
+/**
+ * ack の増分読みの控え(`box.ts` の `readEvents` と同じ作り)。
+ * events-*.jsonl は追記専用なので、前回読んだ位置から先だけ読めば同じ集合になる。
+ * ファイルが消えた/縮んだ/同じサイズで書き換えられたら全読みへ戻す。
+ */
+const ackCache = {
+  value: null as null | {
+    dir: string;
+    files: Map<string, AckTail>;
+    ids: Set<string>;
+  },
+};
+
+/** テスト用: 増分読みの控えを捨てる。書き込みの後(ack/pin/order)はこちらで捨てる。 */
+export function resetChildThreadsCache(): void {
+  ackCache.value = null;
+  registryCache.value = null;
+}
+
+function collectAckIds(text: string, into: Set<string>): void {
+  for (const e of parseJsonl(text)) {
+    if (e.t === "ack" && typeof e.id === "string" && e.id) into.add(e.id);
+  }
+}
+
+export function readDirectlyAckedIds(dir: string): Set<string> {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir).filter((n) => /^events-\d{6}\.jsonl$/.test(n)).sort();
+  } catch {
+    return new Set();
+  }
+  let cache = ackCache.value && ackCache.value.dir === dir ? ackCache.value : null;
+  if (cache) {
+    const vanished = [...cache.files.keys()].some((n) => !names.includes(n));
+    let rewritten = false;
+    if (!vanished) {
+      for (const name of names) {
+        const prev = cache.files.get(name);
+        if (!prev) continue;
+        let st: fs.Stats;
+        try {
+          st = fs.statSync(path.join(dir, name));
+        } catch {
+          rewritten = true;
+          break;
+        }
+        if (st.size < prev.offset || (st.size === prev.size && st.mtimeMs !== prev.mtimeMs)) {
+          rewritten = true;
+          break;
+        }
+      }
+    }
+    if (vanished || rewritten) cache = null;
+  }
+  const next = cache ?? { dir, files: new Map<string, AckTail>(), ids: new Set<string>() };
+  try {
+    for (const name of names) {
+      const full = path.join(dir, name);
+      const prev = next.files.get(name);
+      const from = prev ? prev.offset : 0;
+      const st = fs.statSync(full);
+      if (st.size > from) {
+        const fd = fs.openSync(full, "r");
+        try {
+          const buf = Buffer.allocUnsafe(st.size - from);
+          let read = 0;
+          while (read < buf.length) {
+            const n = fs.readSync(fd, buf, read, buf.length - read, from + read);
+            if (n <= 0) break;
+            read += n;
+          }
+          const chunk = buf.subarray(0, read);
+          const nl = chunk.lastIndexOf(0x0a);
+          if (nl >= 0) {
+            collectAckIds(chunk.subarray(0, nl + 1).toString("utf8"), next.ids);
+            next.files.set(name, { offset: from + nl + 1, size: st.size, mtimeMs: st.mtimeMs });
+          } else {
+            next.files.set(name, { offset: from, size: st.size, mtimeMs: st.mtimeMs });
+          }
+        } finally {
+          fs.closeSync(fd);
+        }
+      } else {
+        next.files.set(name, { offset: from, size: st.size, mtimeMs: st.mtimeMs });
+      }
+    }
+    ackCache.value = next;
+    return new Set(next.ids);
+  } catch {
+    ackCache.value = null;
+    return new Set();
+  }
+}
+
+interface RegistryCacheEntry {
+  key: string;
+  raw: unknown;
+  pins: string[];
+  order: string[];
+}
+
+const registryCache = { value: null as RegistryCacheEntry | null };
+
+function stampOf(full: string): string {
+  try {
+    const st = fs.statSync(full);
+    return `${st.size}:${st.mtimeMs}`;
+  } catch {
+    return "-";
+  }
+}
+
+/** 登録簿一式(child_threads.json・ピン・並び)を指紋が変わるまで1回だけ読む。 */
+function readRegistryBundle(dir: string): RegistryCacheEntry | null {
+  const key = [
+    `${CHILD_THREADS_FILE}:${stampOf(path.join(dir, CHILD_THREADS_FILE))}`,
+    `${CHILD_THREAD_PINS_FILE}:${stampOf(path.join(dir, CHILD_THREAD_PINS_FILE))}`,
+    `${CHILD_THREAD_ORDER_FILE}:${stampOf(path.join(dir, CHILD_THREAD_ORDER_FILE))}`,
+  ].join("|");
+  const hit = registryCache.value;
+  if (hit && hit.key === key) return hit;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(fs.readFileSync(path.join(dir, CHILD_THREADS_FILE), "utf8"));
+  } catch {
+    return null;
+  }
+  const entry: RegistryCacheEntry = {
+    key,
+    raw,
+    pins: readChildThreadPins(dir),
+    order: readChildThreadOrder(dir),
+  };
+  registryCache.value = entry;
+  return entry;
+}
+
+/**
+ * 登録簿を読む。`boxItems` が変わるたびに正規化組み立てはやり直すが、
+ * ファイルの読み(JSON parse 込み)は指紋が同じ間は使い回す(1回の一覧で複数回読まない)。
+ */
 export function readChildThreads(
   dir: string,
   boxItems: readonly Pick<ConfirmBoxItem, "id" | "background" | "state">[] = [],
-  ackedIds: ReadonlySet<string> = readDirectlyAckedIds(dir),
-  pinnedIds: ReadonlySet<string> = new Set(readChildThreadPins(dir)),
+  ackedIds?: ReadonlySet<string>,
+  pinnedIds?: ReadonlySet<string>,
   keepDoneHeadings = false,
 ): ChildThread[] {
-  try {
-    const raw = JSON.parse(fs.readFileSync(path.join(dir, CHILD_THREADS_FILE), "utf8"));
-    return applyChildThreadOrder(
-      normalizeChildThreads(raw, boxItems, ackedIds, pinnedIds, keepDoneHeadings),
-      readChildThreadOrder(dir),
-    );
-  } catch {
-    return [];
-  }
+  const bundle = readRegistryBundle(dir);
+  if (!bundle) return [];
+  return applyChildThreadOrder(
+    normalizeChildThreads(
+      bundle.raw,
+      boxItems,
+      ackedIds ?? readDirectlyAckedIds(dir),
+      pinnedIds ?? new Set(bundle.pins),
+      keepDoneHeadings,
+    ),
+    bundle.order,
+  );
 }
 
 /**
@@ -353,5 +483,6 @@ export function writeChildThreadOrder(dir: string, input: readonly unknown[]): s
     }
     throw error;
   }
+  registryCache.value = null;
   return order;
 }

@@ -238,6 +238,8 @@ import {
   parseFrontmatter,
   readNoteHead,
   readSidebarNotes,
+  readSidebarNotesAsync,
+  type SidebarNotesResult,
   resolveConceptPlan,
   resolveThreadId,
   resolveVaultDir,
@@ -588,7 +590,55 @@ export default function contribute(server: PluginServerContext) {
     maxAgeMs: COLLECT_MAX_AGE_MS,
     serveStale: false,
   });
+  /**
+   * サイドバー走査の使い回し(非同期走査 `readSidebarNotesAsync` の結果)。
+   * Vault の指紋(`fileStamp` は使わずスレ一覧の指紋と別にしない: 走査先ディレクトリ配下は
+   * 大量 stat になるため、ここは時間 + 直前の結果で回す)。
+   * - 画面からの操作(move/save/open)の後は `invalidateCollect` で捨て、古い一覧は出さない。
+   * - 通常の取得は前回をすぐ返し、裏で1回だけ読み直す(serveStale)。
+   * - 初回だけ待つ。
+   */
+  let sidebarInflight: Promise<SidebarNotesResult> | null = null;
+  let sidebarLast: { at: number; value: SidebarNotesResult } | null = null;
+  let sidebarGeneration = 0;
+  const SIDEBAR_TTL_MS = 10_000;
+  async function readSidebarCached(
+    ctx: { paseo?: PaseoApi },
+  ): Promise<SidebarNotesResult> {
+    const gen = sidebarGeneration;
+    const run = async (): Promise<SidebarNotesResult> => {
+      const knownAgentIds = await knownAgentIdsFor(ctx.paseo);
+      const vaultDir = resolveVaultDir();
+      return readSidebarNotesAsync({
+        knownAgentIds,
+        vaultDir,
+        concept: resolveConceptPlan(vaultDir),
+      });
+    };
+    if (sidebarLast && sidebarGeneration === gen) {
+      if (Date.now() - sidebarLast.at < SIDEBAR_TTL_MS) return sidebarLast.value;
+      sidebarInflight ??= run().then((v) => {
+        if (gen === sidebarGeneration) sidebarLast = { at: Date.now(), value: v };
+        sidebarInflight = null;
+        return v;
+      }).catch((e) => { sidebarInflight = null; throw e; });
+      return sidebarLast.value;
+    }
+    sidebarInflight ??= run().then((v) => {
+      if (gen === sidebarGeneration) sidebarLast = { at: Date.now(), value: v };
+      sidebarInflight = null;
+      return v;
+    }).catch((e) => { sidebarInflight = null; throw e; });
+    return sidebarInflight;
+  }
+  function invalidateSidebar(): void {
+    sidebarGeneration += 1;
+    sidebarLast = null;
+    sidebarInflight = null;
+  }
+
   const invalidateCollect = (): void => {
+    invalidateSidebar();
     collectStore.invalidate();
     stampGate.reset();
     badgeCounter?.invalidate();
@@ -731,14 +781,18 @@ export default function contribute(server: PluginServerContext) {
   // 変更の合図(合図ファイルの mtime。ms)。読めなければ 0=画面は定期取得のまま。
   server.handle(boxSignalRpc, async () => {
     const dir = resolveConfirmBoxDir();
-    const mtime = (name: string) => {
+    const mtime = async (name: string): Promise<number> => {
       try {
-        return fs.statSync(path.join(dir, name)).mtimeMs;
+        return (await fs.promises.stat(path.join(dir, name))).mtimeMs;
       } catch {
         return 0;
       }
     };
-    return { box: mtime("box.signal.jsonl"), child_threads: mtime("child_threads.signal.jsonl") };
+    const [box, childThreads] = await Promise.all([
+      mtime("box.signal.jsonl"),
+      mtime("child_threads.signal.jsonl"),
+    ]);
+    return { box, child_threads: childThreads };
   });
 
   server.handle(childThreadsListRpc, async (_input, ctx) => {
@@ -1699,16 +1753,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(notesSidebarRpc, async (_input, ctx) => {
     const generatedAt = Date.now();
     try {
-      // 存在するスレだけをタップ先にする(走査のたびに1回だけ読む)。
-      const knownAgentIds = await knownAgentIdsFor(ctx.paseo);
-      // 構想の新置き場(`<Vault>/Paseo/構想/{検討中,あとで}`)が在ればそこも読む(無ければ旧置き場だけ)。
-      // 置き場のパスは走査先と同じ Vault から決める(明示設定のときも揃う)。
-      const vaultDir = resolveVaultDir();
-      const r = readSidebarNotes({
-        knownAgentIds,
-        vaultDir,
-        concept: resolveConceptPlan(vaultDir),
-      });
+      const r = await readSidebarCached(ctx);
       return { ...r, generatedAt };
     } catch (error) {
       // 走査先の設定誤り(バックアップ指定など)は握りつぶさず、空の一覧と理由を返す。
@@ -1730,6 +1775,7 @@ export default function contribute(server: PluginServerContext) {
       const r = await moveConceptNote(path.resolve(input.path), input.to, {
         vaultDir: resolveVaultDir(),
       });
+      invalidateSidebar();
       const label = input.to === "later" ? "あとで" : "検討中";
       return {
         ok: true,
@@ -2174,9 +2220,11 @@ export default function contribute(server: PluginServerContext) {
     return { ...note, editable: false, editBlock: HISTORY_OFF_MESSAGE, raw: "", version: "" };
   });
   // 既存ノートの編集(競合検知・履歴つき。新規作成・削除・名前変更はしない)。
-  server.handle(saveNoteRpc, async (input) =>
-    saveVaultNote(resolveVaultDir(), input.path, input.text, input.base),
-  );
+  server.handle(saveNoteRpc, async (input) => {
+    const out = await saveVaultNote(resolveVaultDir(), input.path, input.text, input.base);
+    invalidateSidebar();
+    return out;
+  });
   server.handle(resolveNoteLinkRpc, async (input) =>
     resolveVaultLink(resolveVaultDir(), input.from, input.target),
   );

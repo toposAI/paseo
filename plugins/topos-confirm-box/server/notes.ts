@@ -340,6 +340,152 @@ export function readNoteHead(file: string): string | null {
  * 上段/下段への振り分けは `shared/sidebar-rows.ts`(クライアント)が決める。
  * 1本のノートが壊れていても、他のノートは出す。
  */
+export interface SidebarNotesResult {
+  notes: SidebarNote[];
+  roots: string[];
+  scanned: number;
+  truncated: boolean;
+  place: SidebarPlace;
+  zones: ZoneCounts;
+}
+
+export interface ReadSidebarNotesOptions {
+  roots?: string[];
+  limit?: number;
+  now?: () => number;
+  knownAgentIds?: ReadonlySet<string>;
+  concept?: ConceptReadPlan;
+  vaultDir?: string;
+}
+
+/** 先頭だけを読む(非同期)。読めなければ null。 */
+export async function readNoteHeadAsync(file: string): Promise<string | null> {
+  let handle: Awaited<ReturnType<typeof fs.promises.open>> | undefined;
+  try {
+    handle = await fs.promises.open(file, "r");
+    const buf = Buffer.alloc(HEAD_BYTES);
+    const { bytesRead } = await handle.read(buf, 0, HEAD_BYTES, 0);
+    return buf.subarray(0, bytesRead).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
+async function assertRootsExistAsync(roots: readonly string[]): Promise<void> {
+  for (const root of roots) {
+    try {
+      if (!(await fs.promises.stat(root)).isDirectory()) throw new Error("not a directory");
+    } catch {
+      throw new Error(`走査先がありません: ${root}`);
+    }
+  }
+}
+
+async function scanFileAsync(
+  file: string,
+  now: number,
+  opts?: ScanFileContext,
+): Promise<SidebarNote | null> {
+  const head = await readNoteHeadAsync(file);
+  if (!head) return null;
+  const fm = parseFrontmatter(head);
+  if (!fm) return null;
+  const fallback = collapseRepeatedTitle(
+    path.basename(file, ".md").replace(/^[ij]-\d{8}-/, "").replace(/-/g, " "),
+  );
+  const parsed = frontmatterToNote(fm, fallback);
+  if (!parsed) return null;
+  const threadIds = [...parsed.threadCandidates, ...threadIdFromBlockList(head)];
+  let updatedAt = now;
+  try {
+    updatedAt = (await fs.promises.stat(file)).mtimeMs;
+  } catch {
+    // 読めた時点の時刻でよい
+  }
+  return {
+    path: file,
+    updatedAt,
+    zone: "active",
+    movable: false,
+    ...parsed,
+    threadId: resolveThreadId(threadIds, opts?.knownAgentIds),
+    threadCandidates: threadIds,
+  };
+}
+
+/**
+ * 非同期版の走査(`readVaultDecisionsAsync` と同じ作り)。ディレクトリ列挙も各ノートの
+ * 先頭読みも `fs.promises` で行うため、Vault の読みがイベントループを止めない。
+ * 結果は同期版と同義(走査順は同期版と揃える)。
+ */
+export async function readSidebarNotesAsync(
+  opts: ReadSidebarNotesOptions = {},
+): Promise<SidebarNotesResult> {
+  const limit = opts.limit ?? NOTE_SCAN_LIMIT;
+  const now = (opts.now ?? Date.now)();
+  const seen = new Set<string>();
+  const upper: SidebarNote[] = [];
+  const lower: SidebarNote[] = [];
+  let scanned = 0;
+  let truncated = false;
+  const vaultDir = opts.vaultDir ?? resolveVaultDir();
+  const plan = opts.concept ?? resolveConceptPlan(vaultDir);
+  const placeDir = conceptPlace(vaultDir);
+  const canMove = canMovePlace(plan);
+  const roots = withConceptRoots(opts.roots ?? resolveNoteRoots(), plan);
+  await assertRootsExistAsync(roots);
+  outer: for (const root of roots) {
+    const stack = [root];
+    while (stack.length > 0) {
+      const dir = stack.pop() as string;
+      let entries: import("node:fs").Dirent[];
+      try {
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory() && isScannableDir(e.name)) stack.push(full);
+        if (e.isDirectory()) continue;
+        if (!isNoteFile(e)) continue;
+        if (scanned >= limit) {
+          truncated = true;
+          break outer;
+        }
+        scanned += 1;
+        const note = await scanFileAsync(full, now, { knownAgentIds: opts.knownAgentIds });
+        if (!note || seen.has(note.path)) continue;
+        seen.add(note.path);
+        if (note.kind === "implementation") upper.push(note);
+        else {
+          const zone = zoneOfPath(note.path, placeDir);
+          let dir2: string | null = null;
+          if (zone === "later") dir2 = placeDir.laterDir;
+          else if (zone === "active") dir2 = placeDir.activeDir;
+          const direct = dir2 !== null && isDirectChild(note.path, dir2);
+          lower.push({ ...note, zone: zone ?? "active", movable: direct && canMove });
+        }
+      }
+    }
+  }
+  const concepts = sortNotes(lower);
+  return {
+    notes: [...sortNotes(upper), ...concepts],
+    roots,
+    scanned,
+    truncated,
+    place: placeName(plan),
+    zones: {
+      active: concepts.filter((n) => n.zone === "active").length,
+      later: concepts.filter((n) => n.zone === "later").length,
+      laterAvailable: plan.active !== null && plan.later !== null,
+    },
+  };
+}
+
 export function readSidebarNotes(
   opts: {
     roots?: string[];
