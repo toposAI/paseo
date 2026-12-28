@@ -237,7 +237,6 @@ import {
   frontmatterToNote,
   parseFrontmatter,
   readNoteHead,
-  readSidebarNotes,
   readSidebarNotesAsync,
   type SidebarNotesResult,
   resolveConceptPlan,
@@ -245,6 +244,7 @@ import {
   resolveVaultDir,
   threadIdFromBlockList,
 } from "./server/notes.js";
+import { createSidebarCache, type SidebarCache } from "./server/sidebar-cache.js";
 import {
   assertWritableConceptNote,
   canRecordThread,
@@ -260,7 +260,6 @@ import {
   cancelFromPane,
   cardChatMarks,
   cardHasCommentOrRedoReply,
-  cardReplyMarks,
   cardReplyMarksForAll,
   countAwaitingReply,
   cardExists,
@@ -602,86 +601,24 @@ export default function contribute(server: PluginServerContext) {
    * - 通常の取得は前回をすぐ返し、裏で1回だけ読み直す(serveStale)。
    * - 初回だけ待つ。
    */
-  let sidebarInflight: Promise<SidebarNotesResult> | null = null;
-  let sidebarLast: { at: number; value: SidebarNotesResult } | null = null;
-  /** 直近の裏読み直しの失敗理由(前回結果を返しつつ、画面に理由を添えるために控える)。 */
-  let sidebarLastError: string | null = null;
-  let sidebarGeneration = 0;
-  const SIDEBAR_TTL_MS = 10_000;
-  /** 前回結果の古さの上限。これを超えたら前回を返さず、エラーで知らせる(古い一覧の出し続け防止)。 */
-  const SIDEBAR_STALE_MS = 120_000;
-  /** 超えたとき裏で読み直しを待つ最大時間(条件1: 前回一覧は1秒以内に返す)。 */
-  const SIDEBAR_WAIT_MS = 800;
-  async function readSidebarCached(
-    ctx: { paseo?: PaseoApi },
-  ): Promise<SidebarNotesResult> {
-    const gen = sidebarGeneration;
-    const last = sidebarLast;
-    const run = async (): Promise<SidebarNotesResult> => {
-      const knownAgentIds = await knownAgentIdsFor(ctx.paseo);
+  let sidebarPaseo: PaseoApi | undefined;
+  const sidebarCache: SidebarCache = createSidebarCache({
+    load: async () => {
+      const knownAgentIds = await knownAgentIdsFor(sidebarPaseo);
       const vaultDir = resolveVaultDir();
       return readSidebarNotesAsync({
         knownAgentIds,
         vaultDir,
         concept: resolveConceptPlan(vaultDir),
       });
-    };
-    const start = (): Promise<SidebarNotesResult> => {
-      const p = run().then(
-        (v) => {
-          // 無効化後に新しい走査が始まっていたら、そちらの控えを消さない(自分のPromiseのときだけ解除)
-          if (sidebarInflight === p) sidebarInflight = null;
-          // 読み直しの最中に操作(move/save)が入ったら、操作前の結果は捨てる(古い一覧の復活防止)
-          if (gen === sidebarGeneration) {
-            sidebarLast = { at: Date.now(), value: v };
-            sidebarLastError = null;
-          }
-          return v;
-        },
-        (e) => {
-          if (sidebarInflight === p) sidebarInflight = null; // 失敗でもフラグは必ず解除する(以後ずっと更新されない事態を防ぐ)
-          // 無効化前の失敗を新しい結果に付けない(世代が同じときだけ控える)
-          if (gen === sidebarGeneration) {
-            sidebarLastError = `ノートを読めません: ${(e as Error).message}`.slice(0, 200);
-          }
-          throw e;
-        },
-      );
-      return p;
-    };
-    if (last && sidebarGeneration === gen) {
-      const age = Date.now() - last.at;
-      if (age < SIDEBAR_TTL_MS) return last.value;
-      if (sidebarInflight === null) {
-        sidebarInflight = start();
-        sidebarInflight.catch(() => undefined); // 裏の失敗は未処理例外にせず、次回コールで再試行させる
-      }
-      if (age > SIDEBAR_STALE_MS) {
-        // 古さの上限を超えた前回結果を返し続けない。ただし待ちは1秒未満で打ち切る(条件1)。
-        const waited = await Promise.race([
-          sidebarInflight.then(
-            () => true,
-            () => false,
-          ),
-          new Promise<boolean>((r) => setTimeout(() => r(false), SIDEBAR_WAIT_MS)),
-        ]);
-        if (waited && sidebarLast && sidebarGeneration === gen) return sidebarLast.value;
-        // 待っても返らない/失敗した: 古い一覧に理由を添えて返し、無限には待たない
-        const why = sidebarLastError ?? "ノートの読み直しが返りません(古い一覧を返しています)";
-        return { ...last.value, error: why };
-      }
-      return sidebarLastError
-        ? { ...last.value, error: sidebarLastError }
-        : last.value;
-    }
-    sidebarInflight ??= start();
-    return sidebarInflight;
+    },
+  });
+  async function readSidebarCached(ctx: { paseo?: PaseoApi }): Promise<SidebarNotesResult> {
+    sidebarPaseo = ctx.paseo;
+    return sidebarCache.get();
   }
   function invalidateSidebar(): void {
-    sidebarGeneration += 1;
-    sidebarLast = null;
-    sidebarInflight = null;
-    sidebarLastError = null;
+    sidebarCache.invalidate();
   }
 
   const invalidateCollect = (): void => {
@@ -1802,7 +1739,7 @@ export default function contribute(server: PluginServerContext) {
     try {
       const r = await readSidebarCached(ctx);
       // 時刻は「応答時」ではなく「作った時」。前回結果を返しているとき古く見えるようにする。
-      return { ...r, generatedAt: sidebarLast?.at ?? generatedAt };
+      return { ...r, generatedAt: sidebarCache.lastAt() ?? generatedAt };
     } catch (error) {
       // 走査先の設定誤り(バックアップ指定など)は握りつぶさず、空の一覧と理由を返す。
       return {
