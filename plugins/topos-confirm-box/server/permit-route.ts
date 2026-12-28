@@ -112,68 +112,69 @@ export function resolvePermitRouter(
   const python = env.TOPOS_CONFIRM_BOX_PERMIT_PYTHON?.trim() || DEFAULT_PYTHON;
   // 版の食い違いは溜め込まずに1回だけ見る(合わなければ `hide` を空で返し全件箱に出す)
   let check = 0; // 0=未確認 / 1=合う / -1=合わない
-  let checking: Promise<void> | null = null;
+  let checking: Promise<boolean> | null = null;
   const ensureChecked = (): Promise<boolean> => {
     if (check !== 0) return Promise.resolve(check > 0);
     checking ??= permitRouterScriptVersion(python, script, env).then((v) => {
       check = v === PROTOCOL_VERSION ? 1 : -1;
+      return check > 0;
     });
     return checking.then(() => check > 0);
   };
   const runRouter = (agents: PermitAgentInput[], resolve: (v: PermitHideResult) => void): void => {
-      let payload: string;
-      try {
-        payload = JSON.stringify({ agents });
-      } catch {
-        resolve(NOTHING);
-        return;
-      }
-      const child = execFile(
-        python,
-        [script],
-        {
-          cwd: path.dirname(path.dirname(script)),
-          env: permitRouterChildEnv(env),
-          timeout: CLI_TIMEOUT_MS,
-          maxBuffer: 256 * 1024,
-          killSignal: "SIGKILL",
-        },
-        (error, stdout) => {
-          try {
-            const lines = stdout.trim().split("\n");
-            const parsed = JSON.parse(lines[lines.length - 1] ?? "") as {
-              v?: unknown;
-              hide?: unknown;
-              detail?: unknown;
-            };
-            // 取り決めの版を確かめる。合わない版・版の無い出力は何も隠さない(全件箱に出す)
-            if (parsed.v !== PROTOCOL_VERSION) {
-              resolve(NOTHING);
-              return;
-            }
-            const hide = new Set<string>();
-            if (Array.isArray(parsed.hide)) {
-              for (const v of parsed.hide) if (typeof v === "string" && v) hide.add(v);
-            }
-            if (error && hide.size === 0) {
-              resolve(NOTHING);
-              return;
-            }
-            resolve({
-              hide,
-              detail: typeof parsed.detail === "string" ? parsed.detail : "",
-              ok: true,
-            });
-          } catch {
+    let payload: string;
+    try {
+      payload = JSON.stringify({ agents });
+    } catch {
+      resolve(NOTHING);
+      return;
+    }
+    const child = execFile(
+      python,
+      [script],
+      {
+        cwd: path.dirname(path.dirname(script)),
+        env: permitRouterChildEnv(env),
+        timeout: CLI_TIMEOUT_MS,
+        maxBuffer: 256 * 1024,
+        killSignal: "SIGKILL",
+      },
+      (error, stdout) => {
+        try {
+          const lines = stdout.trim().split("\n");
+          const parsed = JSON.parse(lines[lines.length - 1] ?? "") as {
+            v?: unknown;
+            hide?: unknown;
+            detail?: unknown;
+          };
+          // 取り決めの版を確かめる。合わない版・版の無い出力は何も隠さない(全件箱に出す)
+          if (parsed.v !== PROTOCOL_VERSION) {
             resolve(NOTHING);
+            return;
           }
-        },
-      );
-      try {
-        child.stdin?.end(payload);
-      } catch {
-        resolve(NOTHING);
-      }
+          const hide = new Set<string>();
+          if (Array.isArray(parsed.hide)) {
+            for (const v of parsed.hide) if (typeof v === "string" && v) hide.add(v);
+          }
+          if (error && hide.size === 0) {
+            resolve(NOTHING);
+            return;
+          }
+          resolve({
+            hide,
+            detail: typeof parsed.detail === "string" ? parsed.detail : "",
+            ok: true,
+          });
+        } catch {
+          resolve(NOTHING);
+        }
+      },
+    );
+    try {
+      child.stdin?.end(payload);
+    } catch {
+      resolve(NOTHING);
+    }
   };
   return (agents) =>
     new Promise<PermitHideResult>((resolve) => {
@@ -188,6 +189,7 @@ export function resolvePermitRouter(
             return;
           }
           runRouter(agents, resolve);
+          return;
         },
         () => resolve(NOTHING),
       );

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cardReplyMarks, cardReplyMarksForAll, countAwaitingReply, isAwaitingReply } from "./cardchat.js";
+import {
+  cardReplyMarks,
+  cardReplyMarksForAll,
+  countAwaitingReply,
+  isAwaitingReply,
+} from "./cardchat.js";
 
 const mine = (r: Record<string, unknown>) => r.id === "c1";
 const NOW = 2_000_000_000_000;

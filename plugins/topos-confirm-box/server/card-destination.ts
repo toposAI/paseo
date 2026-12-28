@@ -92,16 +92,10 @@ function commanderByTitle(registry: readonly RegistryEntry[], title: string): st
   return best?.agentId ?? null;
 }
 
-const commanderCache = new WeakMap<
-  readonly RegistryEntry[],
-  Map<string, string | null>
->();
+const commanderCache = new WeakMap<readonly RegistryEntry[], Map<string, string | null>>();
 
 /** 題名から司令塔を引く結果の控え(登録簿配列が同じ間は使い回す)。 */
-function commanderByTitleCached(
-  registry: readonly RegistryEntry[],
-  title: string,
-): string | null {
+function commanderByTitleCached(registry: readonly RegistryEntry[], title: string): string | null {
   let byTitle = commanderCache.get(registry);
   if (!byTitle) {
     byTitle = new Map();

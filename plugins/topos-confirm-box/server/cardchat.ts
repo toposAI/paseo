@@ -542,16 +542,13 @@ export function cardReplyMarks(
  * - 返事は「この項目宛」か「この項目から出したペイン質問への返事」だけ数える
  *   (`replyStats` の asked 照合と同義。質問側の採否は問いません)。
  */
-export function cardReplyMarksForAll(
-  targets: readonly CardChatTarget[],
-  now: number,
-  preRead?: Record<string, unknown>[],
-  dirForRows?: string,
-): Map<string, CardReplyMarks> {
-  const rows = preRead ?? (dirForRows ? boxRows(dirForRows) : []);
-  if (!dirForRows && !preRead) return new Map();
-  const cutoff = now - PANE_MAX_AGE_MS;
-  // id / key → 対象一覧(同じ id・key を持つ項目が複数なら両方に印を付ける)
+interface ReplyMarkAcc {
+  lastAsk: number;
+  lastReplyAt: number | null;
+  lastSeenAt: number;
+}
+
+function buildTargetByKey(targets: readonly CardChatTarget[]): Map<string, string[]> {
   const byKey = new Map<string, string[]>();
   for (const t of targets) {
     const keys = targetKeys(t);
@@ -562,25 +559,13 @@ export function cardReplyMarksForAll(
       else byKey.set(k, [t.id]);
     }
   }
-  type Acc = {
-    lastAsk: number;
-    lastReplyAt: number | null;
-    lastSeenAt: number;
-  };
-  const accs = new Map<string, Acc>();
-  const accFor = (id: string): Acc => {
-    let a = accs.get(id);
-    if (!a) {
-      a = { lastAsk: 0, lastReplyAt: null, lastSeenAt: 0 };
-      accs.set(id, a);
-    }
-    return a;
-  };
-  // 取消済みの質問ID(従来の isAwaitingReply と同じく項目を問わず集める)
-  const cancelled = new Set<string>();
-  for (const r of rows) if (r.t === "chat_cancel") cancelled.add(field(r, "re"));
-  // 返事の `re` 照合用に、ペイン質問ID → 項目id の対応を先に作る(台帳全体から1回で作る)。
-  // 対象は `askedIds` と同じくペイン発の質問だけに限る(通常カードの質問への返事は数えない)。
+  return byKey;
+}
+
+function buildAskedOwner(
+  rows: Record<string, unknown>[],
+  byKey: ReadonlyMap<string, string[]>,
+): Map<string, string[]> {
   const askedOwner = new Map<string, string[]>();
   for (const r of rows) {
     if (r.t !== "chat" || r.source !== "pane") continue;
@@ -592,30 +577,71 @@ export function cardReplyMarksForAll(
       else askedOwner.set(re, [id]);
     }
   }
-  for (const r of rows) {
-    const t = r.t;
-    if (t === "chat") {
-      if (typeof r.ts !== "number" || r.ts < cutoff) continue;
-      if (isImageComment(field(r, "question"))) continue;
-      if (cancelled.has(field(r, "client_message_id"))) continue;
-      for (const id of ownersOf(r, byKey)) {
-        const a = accFor(id);
-        if (r.ts > a.lastAsk) a.lastAsk = r.ts;
-      }
-    } else if (t === "reply") {
-      if (typeof r.ts !== "number" || field(r, "by") === "ack" || r.ts < cutoff) continue;
-      const owners = new Set<string>([...ownersOf(r, byKey), ...(askedOwner.get(field(r, "re")) ?? [])]);
-      for (const id of owners) {
-        const a = accFor(id);
-        if (a.lastReplyAt === null || r.ts > a.lastReplyAt) a.lastReplyAt = r.ts;
-      }
-    } else if (t === "seen") {
-      if (typeof r.ts !== "number") continue;
-      for (const id of ownersOf(r, byKey)) {
-        const a = accFor(id);
-        if (r.ts > a.lastSeenAt) a.lastSeenAt = r.ts;
-      }
+  return askedOwner;
+}
+
+function applyReplyMarkRow(
+  r: Record<string, unknown>,
+  accs: Map<string, ReplyMarkAcc>,
+  byKey: ReadonlyMap<string, string[]>,
+  askedOwner: ReadonlyMap<string, string[]>,
+  cancelled: ReadonlySet<string>,
+  cutoff: number,
+): void {
+  const accFor = (id: string): ReplyMarkAcc => {
+    let a = accs.get(id);
+    if (!a) {
+      a = { lastAsk: 0, lastReplyAt: null, lastSeenAt: 0 };
+      accs.set(id, a);
     }
+    return a;
+  };
+  if (r.t === "chat") {
+    if (typeof r.ts !== "number" || r.ts < cutoff) return;
+    if (isImageComment(field(r, "question"))) return;
+    if (cancelled.has(field(r, "client_message_id"))) return;
+    for (const id of ownersOf(r, byKey)) {
+      const a = accFor(id);
+      if (r.ts > a.lastAsk) a.lastAsk = r.ts;
+    }
+  } else if (r.t === "reply") {
+    if (typeof r.ts !== "number" || field(r, "by") === "ack" || r.ts < cutoff) return;
+    const owners = new Set<string>([
+      ...ownersOf(r, byKey),
+      ...(askedOwner.get(field(r, "re")) ?? []),
+    ]);
+    for (const id of owners) {
+      const a = accFor(id);
+      if (a.lastReplyAt === null || r.ts > a.lastReplyAt) a.lastReplyAt = r.ts;
+    }
+  } else if (r.t === "seen") {
+    if (typeof r.ts !== "number") return;
+    for (const id of ownersOf(r, byKey)) {
+      const a = accFor(id);
+      if (r.ts > a.lastSeenAt) a.lastSeenAt = r.ts;
+    }
+  }
+}
+
+export function cardReplyMarksForAll(
+  targets: readonly CardChatTarget[],
+  now: number,
+  preRead?: Record<string, unknown>[],
+  dirForRows?: string,
+): Map<string, CardReplyMarks> {
+  const rows = preRead ?? (dirForRows ? boxRows(dirForRows) : []);
+  if (!dirForRows && !preRead) return new Map();
+  const cutoff = now - PANE_MAX_AGE_MS;
+  const byKey = buildTargetByKey(targets);
+  const accs = new Map<string, ReplyMarkAcc>();
+  // 取消済みの質問ID(従来の isAwaitingReply と同じく項目を問わず集める)
+  const cancelled = new Set<string>();
+  for (const r of rows) if (r.t === "chat_cancel") cancelled.add(field(r, "re"));
+  // 返事の `re` 照合用に、ペイン質問ID → 項目id の対応を先に作る(台帳全体から1回で作る)。
+  // 対象は `askedIds` と同じくペイン発の質問だけに限る(通常カードの質問への返事は数えない)。
+  const askedOwner = buildAskedOwner(rows, byKey);
+  for (const r of rows) {
+    applyReplyMarkRow(r, accs, byKey, askedOwner, cancelled, cutoff);
   }
   const result = new Map<string, CardReplyMarks>();
   for (const [id, a] of accs) {
@@ -628,10 +654,7 @@ export function cardReplyMarksForAll(
   return result;
 }
 
-function ownersOf(
-  row: Record<string, unknown>,
-  byKey: ReadonlyMap<string, string[]>,
-): string[] {
+function ownersOf(row: Record<string, unknown>, byKey: ReadonlyMap<string, string[]>): string[] {
   const ids: string[] = [];
   const idVal = field(row, "id");
   const keyVal = field(row, "key");

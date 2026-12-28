@@ -395,7 +395,10 @@ async function scanFileAsync(
   const fm = parseFrontmatter(head);
   if (!fm) return null;
   const fallback = collapseRepeatedTitle(
-    path.basename(file, ".md").replace(/^[ij]-\d{8}-/, "").replace(/-/g, " "),
+    path
+      .basename(file, ".md")
+      .replace(/^[ij]-\d{8}-/, "")
+      .replace(/-/g, " "),
   );
   const parsed = frontmatterToNote(fm, fallback);
   if (!parsed) return null;
@@ -422,16 +425,63 @@ async function scanFileAsync(
  * 先頭読みも `fs.promises` で行うため、Vault の読みがイベントループを止めない。
  * 結果は同期版と同義(走査順は同期版と揃える)。
  */
+interface SidebarScanState {
+  seen: Set<string>;
+  upper: SidebarNote[];
+  lower: SidebarNote[];
+  scanned: number;
+  truncated: boolean;
+}
+
+async function scanSidebarEntryAsync(
+  e: import("node:fs").Dirent,
+  dir: string,
+  stack: string[],
+  state: SidebarScanState,
+  now: number,
+  limit: number,
+  placeDir: ReturnType<typeof conceptPlace>,
+  canMove: boolean,
+  knownAgentIds?: ReadonlySet<string>,
+): Promise<boolean> {
+  const full = path.join(dir, e.name);
+  if (e.isDirectory() && isScannableDir(e.name)) stack.push(full);
+  if (e.isDirectory() || !isNoteFile(e)) return false;
+  if (state.scanned >= limit) {
+    state.truncated = true;
+    return true;
+  }
+  state.scanned += 1;
+  const note = await scanFileAsync(full, now, { knownAgentIds });
+  if (!note || state.seen.has(note.path)) return false;
+  state.seen.add(note.path);
+  if (note.kind === "implementation") {
+    state.upper.push(note);
+    return false;
+  }
+  const zone = zoneOfPath(note.path, placeDir);
+  let dir2: string | null = null;
+  if (zone === "later") dir2 = placeDir.laterDir;
+  else if (zone === "active") dir2 = placeDir.activeDir;
+  const direct = dir2 !== null && isDirectChild(note.path, dir2);
+  state.lower.push({ ...note, zone: zone ?? "active", movable: direct && canMove });
+  return false;
+}
+
 export async function readSidebarNotesAsync(
   opts: ReadSidebarNotesOptions = {},
 ): Promise<SidebarNotesResult> {
   const limit = opts.limit ?? NOTE_SCAN_LIMIT;
   const now = (opts.now ?? Date.now)();
-  const seen = new Set<string>();
-  const upper: SidebarNote[] = [];
-  const lower: SidebarNote[] = [];
-  let scanned = 0;
-  let truncated = false;
+  const state: SidebarScanState = {
+    seen: new Set<string>(),
+    upper: [],
+    lower: [],
+    scanned: 0,
+    truncated: false,
+  };
+  const upper = state.upper;
+  const lower = state.lower;
   const vaultDir = opts.vaultDir ?? resolveVaultDir();
   const plan = opts.concept ?? resolveConceptPlan(vaultDir);
   const placeDir = conceptPlace(vaultDir);
@@ -449,30 +499,26 @@ export async function readSidebarNotesAsync(
         continue;
       }
       for (const e of entries) {
-        const full = path.join(dir, e.name);
-        if (e.isDirectory() && isScannableDir(e.name)) stack.push(full);
-        if (e.isDirectory()) continue;
-        if (!isNoteFile(e)) continue;
-        if (scanned >= limit) {
-          truncated = true;
+        if (
+          await scanSidebarEntryAsync(
+            e,
+            dir,
+            stack,
+            state,
+            now,
+            limit,
+            placeDir,
+            canMove,
+            opts.knownAgentIds,
+          )
+        ) {
           break outer;
-        }
-        scanned += 1;
-        const note = await scanFileAsync(full, now, { knownAgentIds: opts.knownAgentIds });
-        if (!note || seen.has(note.path)) continue;
-        seen.add(note.path);
-        if (note.kind === "implementation") upper.push(note);
-        else {
-          const zone = zoneOfPath(note.path, placeDir);
-          let dir2: string | null = null;
-          if (zone === "later") dir2 = placeDir.laterDir;
-          else if (zone === "active") dir2 = placeDir.activeDir;
-          const direct = dir2 !== null && isDirectChild(note.path, dir2);
-          lower.push({ ...note, zone: zone ?? "active", movable: direct && canMove });
         }
       }
     }
   }
+  const scanned = state.scanned;
+  const truncated = state.truncated;
   const concepts = sortNotes(lower);
   return {
     notes: [...sortNotes(upper), ...concepts],

@@ -200,68 +200,79 @@ function collectAckIds(text: string, into: Set<string>): void {
   }
 }
 
+function ackCacheStale(
+  cache: { files: Map<string, AckTail> },
+  dir: string,
+  names: string[],
+): boolean {
+  if ([...cache.files.keys()].some((n) => !names.includes(n))) return true;
+  for (const name of names) {
+    const prev = cache.files.get(name);
+    if (!prev) continue;
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(path.join(dir, name));
+    } catch {
+      return true;
+    }
+    if (st.size < prev.offset || (st.size === prev.size && st.mtimeMs !== prev.mtimeMs))
+      return true;
+  }
+  return false;
+}
+
+function readAckTailFile(
+  dir: string,
+  name: string,
+  next: { files: Map<string, AckTail>; ids: Set<string> },
+): void {
+  const full = path.join(dir, name);
+  const prev = next.files.get(name);
+  const from = prev ? prev.offset : 0;
+  const st = fs.statSync(full);
+  if (st.size <= from) {
+    next.files.set(name, { offset: from, size: st.size, mtimeMs: st.mtimeMs });
+    return;
+  }
+  const fd = fs.openSync(full, "r");
+  try {
+    const buf = Buffer.allocUnsafe(st.size - from);
+    let read = 0;
+    while (read < buf.length) {
+      const n = fs.readSync(fd, buf, read, buf.length - read, from + read);
+      if (n <= 0) break;
+      read += n;
+    }
+    const chunk = buf.subarray(0, read);
+    const nl = chunk.lastIndexOf(0x0a);
+    if (nl >= 0) {
+      collectAckIds(chunk.subarray(0, nl + 1).toString("utf8"), next.ids);
+      next.files.set(name, { offset: from + nl + 1, size: st.size, mtimeMs: st.mtimeMs });
+    } else {
+      next.files.set(name, { offset: from, size: st.size, mtimeMs: st.mtimeMs });
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export function readDirectlyAckedIds(dir: string): Set<string> {
   let names: string[];
   try {
-    names = fs.readdirSync(dir).filter((n) => /^events-\d{6}\.jsonl$/.test(n)).sort();
+    names = fs
+      .readdirSync(dir)
+      .filter((n) => /^events-\d{6}\.jsonl$/.test(n))
+      .sort();
   } catch {
     return new Set();
   }
   let cache = ackCache.value && ackCache.value.dir === dir ? ackCache.value : null;
-  if (cache) {
-    const vanished = [...cache.files.keys()].some((n) => !names.includes(n));
-    let rewritten = false;
-    if (!vanished) {
-      for (const name of names) {
-        const prev = cache.files.get(name);
-        if (!prev) continue;
-        let st: fs.Stats;
-        try {
-          st = fs.statSync(path.join(dir, name));
-        } catch {
-          rewritten = true;
-          break;
-        }
-        if (st.size < prev.offset || (st.size === prev.size && st.mtimeMs !== prev.mtimeMs)) {
-          rewritten = true;
-          break;
-        }
-      }
-    }
-    if (vanished || rewritten) cache = null;
-  }
+  if (cache && ackCacheStale(cache, dir, names)) cache = null;
   const next = cache ?? { dir, files: new Map<string, AckTail>(), ids: new Set<string>() };
   for (const name of names) {
     // 1ファイルの失敗で全部を消さない: そのファイルは前回の位置を保ったまま次回に持ち越す。
     try {
-      const full = path.join(dir, name);
-      const prev = next.files.get(name);
-      const from = prev ? prev.offset : 0;
-      const st = fs.statSync(full);
-      if (st.size > from) {
-        const fd = fs.openSync(full, "r");
-        try {
-          const buf = Buffer.allocUnsafe(st.size - from);
-          let read = 0;
-          while (read < buf.length) {
-            const n = fs.readSync(fd, buf, read, buf.length - read, from + read);
-            if (n <= 0) break;
-            read += n;
-          }
-          const chunk = buf.subarray(0, read);
-          const nl = chunk.lastIndexOf(0x0a);
-          if (nl >= 0) {
-            collectAckIds(chunk.subarray(0, nl + 1).toString("utf8"), next.ids);
-            next.files.set(name, { offset: from + nl + 1, size: st.size, mtimeMs: st.mtimeMs });
-          } else {
-            next.files.set(name, { offset: from, size: st.size, mtimeMs: st.mtimeMs });
-          }
-        } finally {
-          fs.closeSync(fd);
-        }
-      } else {
-        next.files.set(name, { offset: from, size: st.size, mtimeMs: st.mtimeMs });
-      }
+      readAckTailFile(dir, name, next);
     } catch {
       // そのファイルだけ飛ばす(prev の位置は据え置くので、次回に読み直せる)
     }
