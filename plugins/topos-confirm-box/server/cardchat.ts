@@ -489,6 +489,8 @@ export function countAwaitingReply(
   now: number,
   onlyIds: ReadonlySet<string> | null = null,
 ): number {
+  // 台帳を項目ごとに走査すると項目数 × 全行数ぶん積み上がるため、1回走査の印から数える。
+  const marks = cardReplyMarksForAll(items, now, rows);
   let n = 0;
   for (const item of items) {
     if (
@@ -497,10 +499,7 @@ export function countAwaitingReply(
     ) {
       continue;
     }
-    const keys = new Set([item.id, item.key ?? ""].filter((v) => v.length > 0));
-    const mine = (r: Record<string, unknown>) =>
-      keys.has(String(r.id ?? "")) || (!!r.key && keys.has(String(r.key)));
-    if (isAwaitingReply(rows, mine, now)) n += 1;
+    if (marks.get(item.id)?.waiting) n += 1;
   }
   return n;
 }
@@ -527,6 +526,122 @@ export function cardReplyMarks(
     waiting,
     unread: !waiting && lastReplyAt !== null && lastReplyAt > lastSeenAt(rows, mine),
   };
+}
+
+/**
+ * 全項目ぶんの返事待ち・未読の印を **台帳を1回だけ走査** して作る。
+ * 項目ごとに `cardReplyMarks` を呼ぶと、項目数 × 全行数ぶん走査が積み上がり、
+ * 項目が増えるたびに一覧の組み立てがイベントループを塞ぐ(実データで計測: 約840項目 ×
+ * 約1万行で1秒超)。判定の中身は従来の `isAwaitingReply` / `replyStats` / `lastSeenAt` と
+ * 同じ規則だが、走査は1回にまとめる。
+ *
+ * 規則(従来どおり):
+ * - 返事待ち: いちばん新しい質問(取消済み・画像への直接コメント・7日超を除く)が
+ *   いちばん新しい返事(受領 ack は除く)より新しい。
+ * - 未読: 返事待ちでなく、返事が最後に見た時刻より新しい。
+ * - 返事は「この項目宛」か「この項目から出したペイン質問への返事」だけ数える
+ *   (`replyStats` の asked 照合と同義。質問側の採否は問いません)。
+ */
+export function cardReplyMarksForAll(
+  targets: readonly CardChatTarget[],
+  now: number,
+  preRead?: Record<string, unknown>[],
+  dirForRows?: string,
+): Map<string, CardReplyMarks> {
+  const rows = preRead ?? (dirForRows ? boxRows(dirForRows) : []);
+  if (!dirForRows && !preRead) return new Map();
+  const cutoff = now - PANE_MAX_AGE_MS;
+  // id / key → 対象一覧(同じ id・key を持つ項目が複数なら両方に印を付ける)
+  const byKey = new Map<string, string[]>();
+  for (const t of targets) {
+    const keys = targetKeys(t);
+    if (keys.length === 0) continue;
+    for (const k of keys) {
+      const list = byKey.get(k);
+      if (list) list.push(t.id);
+      else byKey.set(k, [t.id]);
+    }
+  }
+  type Acc = {
+    lastAsk: number;
+    lastReplyAt: number | null;
+    lastSeenAt: number;
+  };
+  const accs = new Map<string, Acc>();
+  const accFor = (id: string): Acc => {
+    let a = accs.get(id);
+    if (!a) {
+      a = { lastAsk: 0, lastReplyAt: null, lastSeenAt: 0 };
+      accs.set(id, a);
+    }
+    return a;
+  };
+  // 取消済みの質問ID(従来の isAwaitingReply と同じく項目を問わず集める)
+  const cancelled = new Set<string>();
+  for (const r of rows) if (r.t === "chat_cancel") cancelled.add(field(r, "re"));
+  // 返事の `re` 照合用に、ペイン質問ID → 項目id の対応を先に作る(台帳全体から1回で作る)。
+  // 対象は `askedIds` と同じくペイン発の質問だけに限る(通常カードの質問への返事は数えない)。
+  const askedOwner = new Map<string, string[]>();
+  for (const r of rows) {
+    if (r.t !== "chat" || r.source !== "pane") continue;
+    const re = field(r, "client_message_id");
+    if (!re) continue;
+    for (const id of ownersOf(r, byKey)) {
+      const list = askedOwner.get(re);
+      if (list) list.push(id);
+      else askedOwner.set(re, [id]);
+    }
+  }
+  for (const r of rows) {
+    const t = r.t;
+    if (t === "chat") {
+      if (typeof r.ts !== "number" || r.ts < cutoff) continue;
+      if (isImageComment(field(r, "question"))) continue;
+      if (cancelled.has(field(r, "client_message_id"))) continue;
+      for (const id of ownersOf(r, byKey)) {
+        const a = accFor(id);
+        if (r.ts > a.lastAsk) a.lastAsk = r.ts;
+      }
+    } else if (t === "reply") {
+      if (typeof r.ts !== "number" || field(r, "by") === "ack" || r.ts < cutoff) continue;
+      const owners = new Set<string>([...ownersOf(r, byKey), ...(askedOwner.get(field(r, "re")) ?? [])]);
+      for (const id of owners) {
+        const a = accFor(id);
+        if (a.lastReplyAt === null || r.ts > a.lastReplyAt) a.lastReplyAt = r.ts;
+      }
+    } else if (t === "seen") {
+      if (typeof r.ts !== "number") continue;
+      for (const id of ownersOf(r, byKey)) {
+        const a = accFor(id);
+        if (r.ts > a.lastSeenAt) a.lastSeenAt = r.ts;
+      }
+    }
+  }
+  const result = new Map<string, CardReplyMarks>();
+  for (const [id, a] of accs) {
+    const waiting = a.lastAsk > 0 && (a.lastReplyAt === null || a.lastReplyAt < a.lastAsk);
+    result.set(id, {
+      waiting,
+      unread: !waiting && a.lastReplyAt !== null && a.lastReplyAt > a.lastSeenAt,
+    });
+  }
+  return result;
+}
+
+function ownersOf(
+  row: Record<string, unknown>,
+  byKey: ReadonlyMap<string, string[]>,
+): string[] {
+  const ids: string[] = [];
+  const idVal = field(row, "id");
+  const keyVal = field(row, "key");
+  const a = idVal ? byKey.get(idVal) : undefined;
+  if (a) ids.push(...a);
+  if (keyVal && keyVal !== idVal) {
+    const b = byKey.get(keyVal);
+    if (b) ids.push(...b);
+  }
+  return ids;
 }
 
 type RowMatcher = (row: Record<string, unknown>) => boolean;

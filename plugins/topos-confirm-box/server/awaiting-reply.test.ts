@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { countAwaitingReply, isAwaitingReply } from "./cardchat.js";
+import { cardReplyMarks, cardReplyMarksForAll, countAwaitingReply, isAwaitingReply } from "./cardchat.js";
 
 const mine = (r: Record<string, unknown>) => r.id === "c1";
 const NOW = 2_000_000_000_000;
@@ -89,4 +89,58 @@ test("vault 項目(pending:vault:j-… / vault:j-…)は素の j-… の onlyIds
   assert.equal(countAwaitingReply(items, rows, NOW, new Set(["j-1"])), 1);
   assert.equal(countAwaitingReply(items, rows, NOW, new Set(["j-9"])), 0);
   assert.equal(countAwaitingReply(items, rows, NOW, null), 2);
+});
+
+test("cardReplyMarksForAll は従来の項目ごと計算(cardReplyMarks)と同義", () => {
+  const ask = {
+    t: "chat",
+    id: "c1",
+    ts: NOW - 10_000,
+    question: "これは？",
+    client_message_id: "cbui-c1-1",
+  };
+  const real = {
+    t: "reply",
+    id: "c1",
+    ts: NOW - 5_000,
+    re: "cbui-c1-1",
+    by: "hub_thread",
+    text: "はい",
+  };
+  const seen = { t: "seen", id: "c1", ts: NOW - 3_000 };
+  const rows: Record<string, unknown>[] = [ask, real, seen];
+  // 返事(5秒前)> 最後に見た時刻(3秒前)ではないので unread にならない。
+  assert.deepEqual(cardReplyMarks("", { id: "c1" }, NOW, rows), { waiting: false, unread: false });
+  const all = cardReplyMarksForAll([{ id: "c1" }], NOW, rows);
+  assert.deepEqual(all.get("c1"), { waiting: false, unread: false });
+
+  // 返事待ち: 最新の質問より返事が古い。
+  const waitingRows: Record<string, unknown>[] = [
+    { ...ask },
+    { t: "reply", id: "c1", ts: NOW - 20_000, re: "cbui-c1-1", by: "hub_thread", text: "古い返事" },
+    seen,
+  ];
+  assert.deepEqual(cardReplyMarks("", { id: "c1" }, NOW, waitingRows), {
+    waiting: true,
+    unread: false,
+  });
+  assert.deepEqual(cardReplyMarksForAll([{ id: "c1" }], NOW, waitingRows).get("c1"), {
+    waiting: true,
+    unread: false,
+  });
+
+  // 未読: 返事が最後に見た時刻より新しい。
+  const unreadRows: Record<string, unknown>[] = [
+    { ...ask },
+    { ...real },
+    { t: "seen", id: "c1", ts: NOW - 8_000 },
+  ];
+  assert.deepEqual(cardReplyMarks("", { id: "c1" }, NOW, unreadRows), {
+    waiting: false,
+    unread: true,
+  });
+  assert.deepEqual(cardReplyMarksForAll([{ id: "c1" }], NOW, unreadRows).get("c1"), {
+    waiting: false,
+    unread: true,
+  });
 });

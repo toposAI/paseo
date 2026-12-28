@@ -92,12 +92,79 @@ function commanderByTitle(registry: readonly RegistryEntry[], title: string): st
   return best?.agentId ?? null;
 }
 
+const commanderCache = new WeakMap<
+  readonly RegistryEntry[],
+  Map<string, string | null>
+>();
+
+/** 題名から司令塔を引く結果の控え(登録簿配列が同じ間は使い回す)。 */
+function commanderByTitleCached(
+  registry: readonly RegistryEntry[],
+  title: string,
+): string | null {
+  let byTitle = commanderCache.get(registry);
+  if (!byTitle) {
+    byTitle = new Map();
+    commanderCache.set(registry, byTitle);
+  }
+  if (byTitle.has(title)) return byTitle.get(title) ?? null;
+  const found = commanderByTitle(registry, title);
+  byTitle.set(title, found);
+  return found;
+}
+
 function matchId(candidate: string, id: string): boolean {
   return candidate === id || (candidate.length >= 6 && id.startsWith(candidate));
 }
 
-function findRegistry(registry: readonly RegistryEntry[], thread: string): RegistryEntry | null {
-  return registry.find((r) => matchId(thread, r.agentId)) ?? null;
+/**
+ * 登録簿の索引(正確一致と短IDの前方一致用)。台帳は1回だけ作り、名前解決のたびに
+ * 全行をなめるのをやめる(項目ごとの宛先解決 × 登録簿1,600件超でイベントループを塞いでいた)。
+ * 索引は登録簿配列そのものを鍵にする: 配列が同じなら同じ索引を使い回す。
+ */
+interface RegistryIndex {
+  exact: Map<string, RegistryEntry>;
+  /** 「6文字接頭辞 → その接頭辞で始まる行の並び(登録簿の順)」。
+   *  `matchId` の前方一致は「候補がその行の agentId の接頭辞」なので、6文字で桶分けすれば
+   *  候補は桶の中だけを見ればよい(桶の大きさは実質数件)。 */
+  bySix: Map<string, RegistryEntry[]>;
+}
+
+const registryIndexCache = new WeakMap<readonly RegistryEntry[], RegistryIndex>();
+
+function registryIndex(registry: readonly RegistryEntry[]): RegistryIndex {
+  const cached = registryIndexCache.get(registry);
+  if (cached) return cached;
+  const exact = new Map<string, RegistryEntry>();
+  const bySix = new Map<string, RegistryEntry[]>();
+  for (const r of registry) {
+    if (!exact.has(r.agentId)) exact.set(r.agentId, r);
+    if (r.agentId.length >= 6) {
+      const key = r.agentId.slice(0, 6);
+      const bucket = bySix.get(key);
+      if (bucket) bucket.push(r);
+      else bySix.set(key, [r]);
+    }
+  }
+  const index: RegistryIndex = { exact, bySix };
+  registryIndexCache.set(registry, index);
+  return index;
+}
+
+function findRegistryIndexed(
+  registry: readonly RegistryEntry[],
+  thread: string,
+): RegistryEntry | null {
+  if (!thread) return null;
+  // 6文字未満の候補は `matchId` では正確一致だけが当たる(前方一致は6文字以上)。
+  if (thread.length < 6) return registryIndex(registry).exact.get(thread) ?? null;
+  const idx = registryIndex(registry);
+  const exact = idx.exact.get(thread);
+  if (exact) return exact;
+  // 前方一致: 桶(先頭6文字)の中だけを登録簿順になめる(通常は数件)。
+  const bucket = idx.bySix.get(thread.slice(0, 6));
+  if (!bucket) return null;
+  return bucket.find((r) => matchId(thread, r.agentId)) ?? null;
 }
 
 function domainOfCoordinator(domains: DomainCoordinators, id: string): string | null {
@@ -115,7 +182,7 @@ function toposDestination(
   registry: readonly RegistryEntry[],
   domains: DomainCoordinators,
 ): CardDestination | null {
-  const topos = commanderByTitle(registry, TOPOS_COMMANDER_TITLE);
+  const topos = commanderByTitleCached(registry, TOPOS_COMMANDER_TITLE);
   if (!topos) return null;
   return {
     id: topos,
@@ -134,7 +201,7 @@ function routeWithoutPoster(
   generalId: string | null,
 ): CardDestination {
   const alive = (id: string): boolean => {
-    const r = registry.find((e) => e.agentId === id);
+    const r = registryIndex(registry).exact.get(id);
     return !r || !r.archived;
   };
   const self = threads
@@ -184,7 +251,8 @@ export function resolveCardDestination(
   ctx: RoutingContext,
 ): CardDestination {
   const { registry, domainCoordinators: domains } = ctx;
-  const poster = threads.map((t) => findRegistry(registry, t)).find((r) => r !== null) ?? null;
+  const poster =
+    threads.map((t) => findRegistryIndexed(registry, t)).find((r) => r !== null) ?? null;
   const generalId = domains.general ?? null;
   const toposRedirect = (): CardDestination | null => toposDestination(registry, domains);
 

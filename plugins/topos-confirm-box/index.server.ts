@@ -261,6 +261,7 @@ import {
   cardChatMarks,
   cardHasCommentOrRedoReply,
   cardReplyMarks,
+  cardReplyMarksForAll,
   countAwaitingReply,
   cardExists,
   forwardHiddenQuestion,
@@ -514,15 +515,17 @@ export default function contribute(server: PluginServerContext) {
       }
     }
     // 通常カード(UFC以外)の返事待ち・未読。印が立つカードだけ載せる。
+    // 台帳の走査は1回にまとめる(項目ごとに全行をなめると一覧の組み立てが塞がる)。
     const cardMarks: Record<string, { waiting: boolean; unread: boolean }> = {};
-    for (const item of all) {
-      if (isUiFinalCheck(item) && item.kind === "box") continue;
-      try {
-        const m = cardReplyMarks(dir, { id: item.id, key: item.key }, now, boxRowsForMarks);
-        if (m.waiting || m.unread) cardMarks[item.id] = m;
-      } catch {
-        // 印なしで続ける
+    try {
+      const targets = all
+        .filter((item) => !(isUiFinalCheck(item) && item.kind === "box"))
+        .map((item) => ({ id: item.id, key: item.key }));
+      for (const [id, m] of cardReplyMarksForAll(targets, now, boxRowsForMarks)) {
+        if (m.waiting || m.unread) cardMarks[id] = m;
       }
+    } catch {
+      // 印なしで続ける
     }
     return {
       items: all,

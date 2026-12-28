@@ -289,7 +289,10 @@ const ITEM_IMAGE_MIME_TYPES = ["image/png", "image/jpeg", "image/webp", "image/g
 /** 画像の1行キャプションの上限(画面の1行に収まる長さ)。 */
 const CAPTION_MAX = 120;
 // data URI にそのまま差し込むので、base64 以外の文字(空白・記号)や長さの狂ったものは受け付けない。
+// 長さが上限を超える文字列への正規表現の全走査はイベントループを塞ぐほど重いため、先に長さで落とす
+// (下限の帯も `decodedBase64Bytes` と同じ上限検査で落とせる。二重の走査をしない)。
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const BASE64_MAX_CHARS = Math.ceil(((MAX_ITEM_IMAGE_BYTES + 2) * 4) / 3);
 
 /** 復号せずに数える。`=` の分を引かないと、ちょうど上限の画像が1バイト超えに見えて落ちる。 */
 function decodedBase64Bytes(data: string): number {
@@ -321,10 +324,13 @@ function imagesField(
     if (images.length >= MAX_ITEM_IMAGES) break;
     if (!entry || typeof entry !== "object") continue;
     const { data, mimeType } = entry as { data?: unknown; mimeType?: unknown };
-    if (typeof data !== "string" || data.length === 0 || !BASE64_PATTERN.test(data)) continue;
+    // 長さで先に落とす(上限超えは正規表現を走らせない)。上限内でも通常サイズの画像は
+    // 正規表現で確かめるが、巨大な文字列の全走査を毎回の取り込みで繰り返さない。
+    if (typeof data !== "string" || data.length === 0 || data.length > BASE64_MAX_CHARS) continue;
     if (typeof mimeType !== "string") continue;
     if (!ITEM_IMAGE_MIME_TYPES.includes(mimeType as never)) continue;
     if (decodedBase64Bytes(data) > MAX_ITEM_IMAGE_BYTES) continue;
+    if (!BASE64_PATTERN.test(data)) continue;
     images.push({ data, mimeType: mimeType as (typeof ITEM_IMAGE_MIME_TYPES)[number] });
   }
   return images.length > 0 ? { images, ...captionsField(captions, images.length) } : {};
