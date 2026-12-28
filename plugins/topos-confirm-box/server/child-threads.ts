@@ -327,16 +327,21 @@ export function readChildThreads(
 ): ChildThread[] {
   const bundle = readRegistryBundle(dir);
   if (!bundle) return [];
-  return applyChildThreadOrder(
-    normalizeChildThreads(
-      bundle.raw,
-      boxItems,
-      ackedIds ?? readDirectlyAckedIds(dir),
-      pinnedIds ?? new Set(bundle.pins),
-      keepDoneHeadings,
-    ),
-    bundle.order,
-  );
+  try {
+    return applyChildThreadOrder(
+      normalizeChildThreads(
+        bundle.raw,
+        boxItems,
+        ackedIds ?? readDirectlyAckedIds(dir),
+        pinnedIds ?? new Set(bundle.pins),
+        keepDoneHeadings,
+      ),
+      bundle.order,
+    );
+  } catch (e) {
+    console.warn(`[child-threads] 登録簿の正規化に失敗: ${(e as Error).message}`);
+    return [];
+  }
 }
 
 /**

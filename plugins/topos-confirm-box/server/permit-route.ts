@@ -181,13 +181,16 @@ export function resolvePermitRouter(
         resolve(NOTHING);
         return;
       }
-      void ensureChecked().then((okVersion) => {
-        if (!okVersion) {
-          resolve(NOTHING);
-          return;
-        }
-        runRouter(agents, resolve);
-      });
+      void ensureChecked().then(
+        (okVersion) => {
+          if (!okVersion) {
+            resolve(NOTHING);
+            return;
+          }
+          runRouter(agents, resolve);
+        },
+        () => resolve(NOTHING),
+      );
     });
 }
 

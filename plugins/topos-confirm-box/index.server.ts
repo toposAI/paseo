@@ -610,10 +610,13 @@ export default function contribute(server: PluginServerContext) {
   const SIDEBAR_TTL_MS = 10_000;
   /** 前回結果の古さの上限。これを超えたら前回を返さず、エラーで知らせる(古い一覧の出し続け防止)。 */
   const SIDEBAR_STALE_MS = 120_000;
+  /** 超えたとき裏で読み直しを待つ最大時間(条件1: 前回一覧は1秒以内に返す)。 */
+  const SIDEBAR_WAIT_MS = 800;
   async function readSidebarCached(
     ctx: { paseo?: PaseoApi },
   ): Promise<SidebarNotesResult> {
     const gen = sidebarGeneration;
+    const last = sidebarLast;
     const run = async (): Promise<SidebarNotesResult> => {
       const knownAgentIds = await knownAgentIdsFor(ctx.paseo);
       const vaultDir = resolveVaultDir();
@@ -637,36 +640,39 @@ export default function contribute(server: PluginServerContext) {
         },
         (e) => {
           if (sidebarInflight === p) sidebarInflight = null; // 失敗でもフラグは必ず解除する(以後ずっと更新されない事態を防ぐ)
-          sidebarLastError = `ノートを読めません: ${(e as Error).message}`.slice(0, 200);
+          // 無効化前の失敗を新しい結果に付けない(世代が同じときだけ控える)
+          if (gen === sidebarGeneration) {
+            sidebarLastError = `ノートを読めません: ${(e as Error).message}`.slice(0, 200);
+          }
           throw e;
         },
       );
       return p;
     };
-    if (sidebarLast && sidebarGeneration === gen) {
-      const age = Date.now() - sidebarLast.at;
-      if (age < SIDEBAR_TTL_MS) return sidebarLast.value;
+    if (last && sidebarGeneration === gen) {
+      const age = Date.now() - last.at;
+      if (age < SIDEBAR_TTL_MS) return last.value;
       if (sidebarInflight === null) {
-        // 古さの上限を超えた前回結果を返し続けない: 裏の再試行を1回だけ待つ
-        if (age > SIDEBAR_STALE_MS) {
-          sidebarInflight = start();
-          sidebarInflight.catch(() => undefined);
-          try {
-            return await sidebarInflight;
-          } catch {
-            // 失敗時は下の上限チェックでエラーを返す
-          }
-        } else {
-          sidebarInflight = start();
-          sidebarInflight.catch(() => undefined); // 裏の失敗は未処理例外にせず、次回コールで再試行させる
-        }
+        sidebarInflight = start();
+        sidebarInflight.catch(() => undefined); // 裏の失敗は未処理例外にせず、次回コールで再試行させる
       }
-      if (Date.now() - sidebarLast.at > SIDEBAR_STALE_MS) {
-        throw new Error(sidebarLastError ?? "ノートの読み直しが返りません");
+      if (age > SIDEBAR_STALE_MS) {
+        // 古さの上限を超えた前回結果を返し続けない。ただし待ちは1秒未満で打ち切る(条件1)。
+        const waited = await Promise.race([
+          sidebarInflight.then(
+            () => true,
+            () => false,
+          ),
+          new Promise<boolean>((r) => setTimeout(() => r(false), SIDEBAR_WAIT_MS)),
+        ]);
+        if (waited && sidebarLast && sidebarGeneration === gen) return sidebarLast.value;
+        // 待っても返らない/失敗した: 古い一覧に理由を添えて返し、無限には待たない
+        const why = sidebarLastError ?? "ノートの読み直しが返りません(古い一覧を返しています)";
+        return { ...last.value, error: why };
       }
       return sidebarLastError
-        ? { ...sidebarLast.value, error: sidebarLastError }
-        : sidebarLast.value;
+        ? { ...last.value, error: sidebarLastError }
+        : last.value;
     }
     sidebarInflight ??= start();
     return sidebarInflight;
