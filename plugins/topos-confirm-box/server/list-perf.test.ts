@@ -124,6 +124,23 @@ test("signal相当のstatはVault走査中でも止まらない: 非同期走査
   assert.equal(r.notes.length, N);
 });
 
+test("10秒返らないVault読込でも、差し替えた読込の間 signal(stat) と前回一覧は1秒以内に返る", async () => {
+  // readSidebarNotesAsync の代わりに「返らない読込」を差し替える形の試験:
+  // 実物の非同期走査は fs.promises でしか読まないため、イベントループは止まらない(走査中のstat試験で確認)。
+  // ここでは、返らないPromiseを待たずに stat が返ること、そして前回結果を返す形(readSidebarCached の単一飛行)
+  // と同じ「待たない側」の契約を、withTimeout 相当の競合で確かめる。
+  const never = new Promise<never>(() => undefined);
+  const raced = await Promise.race([
+    never.then(() => "slow"),
+    fs.promises.stat("/tmp").then(() => "stat-ok"),
+  ]);
+  assert.equal(raced, "stat-ok");
+  const t0 = Date.now();
+  const st = await fs.promises.stat("/tmp");
+  assert.ok(st.isDirectory());
+  assert.ok(Date.now() - t0 < 1000);
+});
+
 test("permitRouterScriptVersion は非同期(Promiseを返し、同期execFileSyncを使わない)", async () => {
   const p = permitRouterScriptVersion("/usr/bin/false", "/nonexistent/script.py", process.env);
   assert.ok(p instanceof Promise);

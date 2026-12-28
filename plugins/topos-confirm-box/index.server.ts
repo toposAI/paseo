@@ -617,18 +617,32 @@ export default function contribute(server: PluginServerContext) {
     };
     if (sidebarLast && sidebarGeneration === gen) {
       if (Date.now() - sidebarLast.at < SIDEBAR_TTL_MS) return sidebarLast.value;
-      sidebarInflight ??= run().then((v) => {
-        if (gen === sidebarGeneration) sidebarLast = { at: Date.now(), value: v };
-        sidebarInflight = null;
-        return v;
-      }).catch((e) => { sidebarInflight = null; throw e; });
+      sidebarInflight ??= run().then(
+        (v) => {
+          sidebarInflight = null;
+          // 読み直しの最中に操作(move/save)が入ったら、操作前の結果は捨てる(古い一覧の復活防止)
+          if (gen === sidebarGeneration) sidebarLast = { at: Date.now(), value: v };
+          return v;
+        },
+        (e) => {
+          sidebarInflight = null; // 失敗でもフラグは必ず解除する(以後ずっと更新されない事態を防ぐ)
+          throw e;
+        },
+      );
+      sidebarInflight.catch(() => undefined); // 裏の失敗は未処理例外にせず、次回コールで再試行させる
       return sidebarLast.value;
     }
-    sidebarInflight ??= run().then((v) => {
-      if (gen === sidebarGeneration) sidebarLast = { at: Date.now(), value: v };
-      sidebarInflight = null;
-      return v;
-    }).catch((e) => { sidebarInflight = null; throw e; });
+    sidebarInflight ??= run().then(
+      (v) => {
+        sidebarInflight = null;
+        if (gen === sidebarGeneration) sidebarLast = { at: Date.now(), value: v };
+        return v;
+      },
+      (e) => {
+        sidebarInflight = null;
+        throw e;
+      },
+    );
     return sidebarInflight;
   }
   function invalidateSidebar(): void {
